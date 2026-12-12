@@ -369,7 +369,7 @@ void StartDefaultTask(void *argument)
 }
 ```
 
-With `EE24_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `ee24_process()` or `ee24_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. `ee24_wait()` sleeps between its questions; a loop of your own around `ee24_process()` should too, `osDelay(1)` for one, rather than spin.
+With `EE24_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `ee24_process()` or `ee24_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `ee24_process()` and `ee24_wait()`, to one thread, and let no other thread use that chip: `ee24_wait()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. `ee24_wait()` sleeps between its questions; a loop of your own around `ee24_process()` should too, `osDelay(1)` for one, rather than spin.
 
 The mutex is per chip, not per bus. Two chips on one bus used from two threads at once would collide on the bus. Usually the HAL refuses the second transfer, which comes back as `EE24_ERR_I2C`, but that is luck rather than safety. Use both chips from one thread, or guard the bus with a mutex of your own.
 

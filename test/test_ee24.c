@@ -103,6 +103,7 @@ typedef struct
     uint32_t    write_cycle_us;               /**< How long a page takes to store.       */
     uint32_t    byte_us;                      /**< One byte on the bus, at its clock.    */
     uint32_t    i2c_error;                    /**< What HAL_I2C_GetError() reports.      */
+    bool        hal_busy;                     /**< Reads are refused before they begin.  */
     int         fail_write_at;                /**< Write transfer that fails, 0 for none. */
     int         fail_read_at;                 /**< Read transfer that fails, 0 for none. */
     bool        dma_running;                  /**< A DMA transfer has not been seen end. */
@@ -162,6 +163,9 @@ static int                mutex_creates      = 0;
 static int                mutex_takes        = 0;
 static int                mutex_gives        = 0;
 static int                mutex_held         = 0;
+
+/* What another thread does the moment the mutex is free, once. */
+static void               (*on_mutex_free)(void) = NULL;
 static uint32_t           mutex_last_wait    = 0U;
 static int                sleeps             = 0;
 static uint32_t           last_sleep_ms      = 0U;
@@ -310,6 +314,12 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *hi2c, uint16_t DevAddress,
 {
     HAL_StatusTypeDef status = HAL_ERROR;
 
+    if (chip.hal_busy)
+    {
+        /* As the HAL does, with the error code left as it was. */
+        return HAL_BUSY;
+    }
+
     if (USES_DMA)
     {
         chip_fault("read by polling with EE24_TRANSFER_DMA");
@@ -385,6 +395,12 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read_DMA(I2C_HandleTypeDef *hi2c, uint16_t DevAddr
                                        uint16_t Size)
 {
     HAL_StatusTypeDef status = HAL_BUSY;
+
+    if (chip.hal_busy)
+    {
+        /* As the HAL does, with the error code left as it was. */
+        return HAL_BUSY;
+    }
 
     if (!USES_DMA)
     {
@@ -631,6 +647,14 @@ void osal_mutex_unlock(osal_mutex_t *mutex)
     }
 
     mutex_gives++;
+
+    if ((mutex_held == 0) && (on_mutex_free != NULL))
+    {
+        void (*other_thread)(void) = on_mutex_free;
+
+        on_mutex_free = NULL;
+        other_thread();
+    }
 }
 
 /*****************************************************************************************************/
@@ -821,6 +845,57 @@ void test_init_can_be_retried(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE,
                           ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(0U, readback, 4U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A chip an MCU reset left storing a page is waited for, not reported missing.
+ */
+void test_init_waits_for_a_page_still_being_stored(void)
+{
+    chip.busy_until_us = now_us + 10000U;
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE,
+                          ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A read the HAL refuses as busy is not a timeout, whatever the transfer before left behind.
+ */
+void test_a_busy_bus_is_not_a_timeout(void)
+{
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
+
+    chip.i2c_error = HAL_I2C_ERROR_TIMEOUT;
+    chip.hal_busy  = true;
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, ee24_read(&ee, 0U, readback, 1U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Another thread's read, which works.
+ */
+static void other_thread_reads(void)
+{
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 1U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A failed write says so even when another thread uses the chip the moment it is free.
+ */
+void test_another_thread_does_not_hide_an_error(void)
+{
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
+
+    chip.fail_write_at = chip.writes + 2;
+    on_mutex_free      = other_thread_reads;
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, ee24_write(&ee, 0U, pattern, 40U));
+    TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
+    TEST_ASSERT_EQUAL_INT(0, mutex_held);
 }
 
 /*****************************************************************************************************/
@@ -1408,7 +1483,10 @@ void test_a_mutex_that_cannot_be_made_is_reported(void)
 
 /*****************************************************************************************************/
 /**
- * @brief Every call takes the mutex once and gives it back, on every way out.
+ * @brief Every call gives the mutex back as often as it took it, on every way out.
+ *
+ * A call that waits for a job takes it twice: once for the job, and once
+ * around it until the result is read.
  */
 void test_every_call_gives_the_mutex_back(void)
 {
@@ -1427,8 +1505,8 @@ void test_every_call_gives_the_mutex_back(void)
     chip.write_cycle_us = 0xF0000000U;
     TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, write_all(0U, pattern, 1U));
 
-    TEST_ASSERT_EQUAL_INT(5, mutex_takes);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(5, mutex_gives, "the mutex was kept after a call");
+    TEST_ASSERT_EQUAL_INT(USES_JOBS ? 10 : 5, mutex_takes);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(mutex_takes, mutex_gives, "the mutex was kept after a call");
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
 }
@@ -1984,6 +2062,9 @@ int main(void)
     RUN_TEST(test_a_failed_init_leaves_the_handle_refused);
     RUN_TEST(test_the_wrong_address_is_reported);
     RUN_TEST(test_init_can_be_retried);
+    RUN_TEST(test_init_waits_for_a_page_still_being_stored);
+    RUN_TEST(test_a_busy_bus_is_not_a_timeout);
+    RUN_TEST(test_another_thread_does_not_hide_an_error);
     RUN_TEST(test_a_handle_full_of_rubbish_works_after_init);
     RUN_TEST(test_the_last_byte_is_in_range);
     RUN_TEST(test_past_the_end_is_refused);
@@ -2186,6 +2267,7 @@ static void counts_clear(void)
     mutex_takes         = 0;
     mutex_gives         = 0;
     mutex_held          = 0;
+    on_mutex_free       = NULL;
     mutex_last_wait     = 0U;
     sleeps              = 0;
     last_sleep_ms       = 0U;

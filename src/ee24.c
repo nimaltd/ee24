@@ -33,6 +33,10 @@
 #define EE24_INIT_TRIALS        2U
 #define EE24_INIT_TIMEOUT_MS    100U
 
+/* How long it keeps asking. An MCU reset leaves the chip storing its last
+   page, and it answers nobody until it has: 10 ms at most, plus half again. */
+#define EE24_INIT_STORE_MS      15U
+
 /* EE24_TIMEOUT_TRANSFER_MS is for every this many bytes a transfer carries. */
 #define EE24_TRANSFER_UNIT      256U
 
@@ -137,8 +141,10 @@ static void          ee24_write_protect(const ee24_t *handle, GPIO_PinState stat
 ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_address,
                      uint16_t size_kbit, GPIO_TypeDef *wp_port, uint16_t wp_pin)
 {
-    ee24_err_t err  = EE24_ERR_INVALID;
-    uint32_t   size = ee24_size_bytes(size_kbit);
+    ee24_err_t        err    = EE24_ERR_INVALID;
+    uint32_t          size   = ee24_size_bytes(size_kbit);
+    uint32_t          start  = 0U;
+    HAL_StatusTypeDef status = HAL_ERROR;
 
     assert_param(handle != NULL);
     assert_param(hi2c != NULL);
@@ -190,8 +196,16 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
         ee24_write_protect(handle, GPIO_PIN_SET);
 
         /* Does a chip answer at this address? */
-        if (HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
-                                  EE24_INIT_TIMEOUT_MS) != HAL_OK)
+        start = HAL_GetTick();
+
+        do
+        {
+            status = HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
+                                           EE24_INIT_TIMEOUT_MS);
+        }
+        while ((status != HAL_OK) && (ee24_remaining(start, EE24_INIT_STORE_MS) > 0U));
+
+        if (status != HAL_OK)
         {
             err = EE24_ERR_I2C;
             break;
@@ -370,7 +384,28 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
  */
 ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len)
 {
-    return ee24_wait_started(handle, ee24_read_nb(handle, address, data, len));
+    ee24_err_t err = EE24_ERR_NONE;
+
+    assert_param(handle != NULL);
+    assert_param(data != NULL);
+
+    err = ee24_check(handle, address, len);
+
+    if ((err == EE24_ERR_NONE) && (len > 0U))
+    {
+        /* Held until the result is read. Given back when the job ends, another
+           thread could start its own job in between, and this call would
+           then move that one on and report how it went. */
+        err = ee24_lock(handle);
+
+        if (err == EE24_ERR_NONE)
+        {
+            err = ee24_wait_started(handle, ee24_read_nb(handle, address, data, len));
+            osal_mutex_unlock(&handle->mutex);
+        }
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -389,7 +424,28 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
  */
 ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len)
 {
-    return ee24_wait_started(handle, ee24_write_nb(handle, address, data, len));
+    ee24_err_t err = EE24_ERR_NONE;
+
+    assert_param(handle != NULL);
+    assert_param(data != NULL);
+
+    err = ee24_check(handle, address, len);
+
+    if ((err == EE24_ERR_NONE) && (len > 0U))
+    {
+        /* Held until the result is read. Given back when the job ends, another
+           thread could start its own job in between, and this call would
+           then move that one on and report how it went. */
+        err = ee24_lock(handle);
+
+        if (err == EE24_ERR_NONE)
+        {
+            err = ee24_wait_started(handle, ee24_write_nb(handle, address, data, len));
+            osal_mutex_unlock(&handle->mutex);
+        }
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/

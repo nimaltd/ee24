@@ -112,4 +112,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A transfer the HAL refused because the bus was busy is `EE24_ERR_I2C`. It
   could be reported as `EE24_ERR_TIMEOUT`, from an error the transfer before
   had left in the HAL.
+- With `EE24_MODE_NON_BLOCKING`, `ee24_read()` and `ee24_write()` keep the
+  mutex until they have their result. They gave it back when the job ended, and
+  another thread using the chip right then could hide a failed write, or have
+  its own job moved on by the wrong thread and the mutex never given back.
+- `ee24_init()` waits for a chip that still stores a page. After an MCU reset in
+  the middle of a write it could report `EE24_ERR_I2C`, as if none were there.
 
