@@ -98,10 +98,10 @@ Only the files the library needs are copied into your project, and the zip is le
 
 Run the same command again. The code is replaced, and your settings in `ee24_config.h`, between its `USER CODE` lines, are kept. osal is updated only when ee24 needs a newer one, and your setting in `osal_config.h` is kept the same way.
 
-By default you get the newest code on `main`. To hold a project on one release, add `--ref` with a tag, a branch or a commit:
+By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/ee24 --ref v4.0.0
+libnima nimaltd/ee24 --ref 306b98f
 ```
 
 ### Or copy the files in by hand
