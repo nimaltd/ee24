@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
+# The version is written once, in libnima.yml, so there is none here.
 project(ee24
-    VERSION     4.0.0
     LANGUAGES   C
     DESCRIPTION "Driver for 24xx I2C EEPROMs, 24C01 to 24C512, on the STM32 HAL"
     HOMEPAGE_URL "https://github.com/nimaltd/ee24")

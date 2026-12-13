@@ -1,7 +1,6 @@
 /**
  * @file        ee24.c
  * @brief       Driver for 24xx I2C EEPROMs, 24C01 to 24C512, on the STM32 HAL.
- * @version     4.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

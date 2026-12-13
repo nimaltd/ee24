@@ -1,7 +1,6 @@
 /**
  * @file        test_ee24.c
  * @brief       Host unit tests for the ee24 library, built on Unity.
- * @version     4.0.0
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com

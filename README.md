@@ -59,7 +59,7 @@ Any 24xx serial EEPROM with an I2C bus: Microchip 24LC and 24AA, Atmel/Microchip
 ## 📁 Layout
 
 ```
-src/    ee24.h, ee24.c, ee24_config.h
+src/    ee24.h, ee24.c, ee24_config.h, ee24_version.h
 test/   host unit tests, run on a PC
 ```
 
@@ -67,6 +67,9 @@ Installed into a project, the code keeps its `src/` folder, with your `ee24_conf
 beside `ee24.h`, and the README, changelog and licence files around it. There is no
 `test/`: the section below about the tests refers to this repository, not to an
 installed copy.
+
+`ee24_version.h` is for code that needs to know the version:
+`#if EE24_VERSION >= EE24_VERSION_OF(4, 0, 0)`, or `EE24_VERSION_STRING` to print it.
 
 ---
 
@@ -106,7 +109,7 @@ libnima nimaltd/ee24 --ref 306b98f
 
 ### Or copy the files in by hand
 
-1. Copy `src/ee24.h` and `src/ee24_config.h` into your project's `Core/Inc`
+1. Copy `src/ee24.h`, `src/ee24_version.h` and `src/ee24_config.h` into your project's `Core/Inc`
 2. Copy `src/ee24.c` into your project's `Core/Src`
 3. Copy every header in the `src` folder of [osal](https://github.com/nimaltd/osal) into `Core/Inc`
 
