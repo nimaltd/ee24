@@ -1,3 +1,19 @@
+# The host tests, a CMake project of their own: python test/run_tests.py builds
+# and runs them. The CMakeLists.txt at the top of the repository is the one for
+# your application, and has nothing of the tests.
+cmake_minimum_required(VERSION 3.16)
+project(ee24_tests LANGUAGES C)
+enable_testing()
+
+# ee24 as the tests build it. The stub main.h stands in for your project's, and the
+# osal in fake/ for the real one.
+add_library(ee24 STATIC ../src/ee24.c)
+target_include_directories(ee24 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/stub
+    ${CMAKE_CURRENT_SOURCE_DIR}/fake)
+target_compile_features(ee24 PUBLIC c_std_11)
+
 # Unity is vendored in test/unity. It is third party code, so it is built as its
 # own target and is deliberately left out of this project's -Werror.
 add_library(unity STATIC unity/unity.c)
@@ -16,10 +32,10 @@ set(EE24_WARNINGS -Wall -Wextra -Wpedantic -Werror -Wundef)
 # gives every setting itself. The definitions are PUBLIC so the test file is
 # built with the same settings as the driver it tests.
 function(ee24_suite name)
-    add_library(ee24_${name} STATIC ${PROJECT_SOURCE_DIR}/src/ee24.c)
+    add_library(ee24_${name} STATIC ${CMAKE_CURRENT_SOURCE_DIR}/../src/ee24.c)
     target_include_directories(ee24_${name} PUBLIC
-        ${PROJECT_SOURCE_DIR}/src
-        ${EE24_CONFIG_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/stub
         ${CMAKE_CURRENT_SOURCE_DIR}/fake)
     target_compile_definitions(ee24_${name} PUBLIC ${ARGN})
     target_compile_features(ee24_${name} PUBLIC c_std_11)
