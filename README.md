@@ -373,7 +373,7 @@ The mutex is per chip, not per bus. Two chips on one bus used from two threads a
 
 ### What is safe to call from an interrupt
 
-Nothing. By polling each call waits on the bus for its piece, `ee24_process()` asks the chip over it, and with an RTOS every call takes a mutex. Hand the work to a task or to the main loop instead, for example with [seq](https://github.com/nimaltd/seq).
+Nothing. By polling each call waits on the bus for its piece, `ee24_process()` asks the chip over it, and with an RTOS every call takes a mutex. Hand the work to a task or to the main loop instead, for example with [seq](https://github.com/nimaltd/sequencer).
 
 ---
 
