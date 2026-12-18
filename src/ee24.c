@@ -373,8 +373,8 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
 /**
  * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
  *
- * ee24_read_nb() and ee24_wait() in one call, for code with nothing else to
- * do meanwhile.
+ * ee24_read_nb(), then ee24_process() until the job has ended, in one call,
+ * for code with nothing else to do meanwhile.
  *
  * @param[in,out] handle   Handle from ee24_init().
  * @param[in]     address  First byte to read.
@@ -412,8 +412,8 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
 /**
  * @brief Write len bytes starting at address, and return once stored. Not from an interrupt.
  *
- * ee24_write_nb() and ee24_wait() in one call, for code with nothing else to
- * do meanwhile.
+ * ee24_write_nb(), then ee24_process() until the job has ended, in one call,
+ * for code with nothing else to do meanwhile.
  *
  * @param[in,out] handle   Handle from ee24_init().
  * @param[in]     address  First byte to write.
@@ -454,9 +454,8 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
  *
  * A job: by polling it reads the first piece, up to EE24_POLL_CHUNK bytes, and
  * ee24_process() reads each of the others, so no call keeps the caller long.
- * With DMA it returns once the first piece has started. ee24_process() or
- * ee24_wait() says when the last is in. Until then the buffer must stay where
- * it is.
+ * With DMA it returns once the first piece has started. ee24_process() says
+ * when the last is in. Until then the buffer must stay where it is.
  *
  * @param[in,out] handle   Handle from ee24_init().
  * @param[in]     address  First byte to read.
@@ -509,8 +508,8 @@ ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t 
         }
     }
 
-    /* What ee24_wait() reports. A job started here puts its own result over
-       this when it ends. A call refused as busy leaves it alone: the job that
+    /* What ee24_process() reports. A job started here puts its own result
+       over this when it ends. A call refused as busy leaves it alone: the job that
        runs, or has just ended, is another call's, and so is its result. */
     if (err != EE24_ERR_BUSY)
     {
@@ -526,8 +525,7 @@ ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t 
  *
  * A job: it returns once the first page has started, and ee24_process() sends
  * each of the others once the chip has stored the one before. ee24_process()
- * or ee24_wait() says when the last is stored. Until then the buffer must stay
- * as it is.
+ * says when the last is stored. Until then the buffer must stay as it is.
  *
  * @param[in,out] handle   Handle from ee24_init().
  * @param[in]     address  First byte to write.
@@ -570,8 +568,8 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
         }
     }
 
-    /* What ee24_wait() reports. A job started here puts its own result over
-       this when it ends. A call refused as busy leaves it alone: the job that
+    /* What ee24_process() reports. A job started here puts its own result
+       over this when it ends. A call refused as busy leaves it alone: the job that
        runs, or has just ended, is another call's, and so is its result. */
     if (err != EE24_ERR_BUSY)
     {
@@ -583,18 +581,19 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
 
 /*****************************************************************************************************/
 /**
- * @brief Move the running job one step, and say whether it still runs. Not from an interrupt.
+ * @brief Move the running job one step, and say how it goes. Not from an interrupt.
  *
  * A job is a read or a write. Each call moves it one step: it reads the next
  * piece by polling, or asks the chip, or the HAL with DMA, whether the piece
  * under way has finished, and if it has, starts the next page or piece. Call
  * it from the thread that started the job, which holds the mutex until the job
- * ends. Once it returns false, ee24_wait() says how the job ended.
+ * ends.
  *
  * @param[in,out] handle  Handle from ee24_init().
- * @return true while the job runs, false once it has ended or when none runs.
+ * @return EE24_ERR_BUSY while the job runs, then how it ended: EE24_ERR_NONE when it worked.
+ *         Asked again, it says the same until the next job.
  */
-bool ee24_process(ee24_t *handle)
+ee24_err_t ee24_process(ee24_t *handle)
 {
     ee24_err_t err = EE24_ERR_NONE;
 
@@ -624,53 +623,13 @@ bool ee24_process(ee24_t *handle)
     }
 
     /* Ended, well or not: the chip and the mutex are given back, and how it
-       ended is kept for ee24_wait(). */
+       ended is kept for the next question. */
     if ((err != EE24_ERR_BUSY) && (handle->job_state != EE24_JOB_IDLE))
     {
         ee24_job_end(handle, err);
     }
 
-    return (err == EE24_ERR_BUSY);
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Wait until the running job has ended, and say how it ended. Not from an interrupt.
- *
- * Asks first, so after ee24_process() has returned false, or after a call that
- * finished or was refused at once, it returns straight away. While the chip or
- * the DMA has the job it pauses between steps through osal: with an RTOS a
- * tick's sleep, so every other thread runs, and without one none, so the next
- * step comes at once. Between the pieces of a read by polling it only yields,
- * which gives the threads of the same priority a turn without slowing the
- * read. Call it from the thread that started the job.
- *
- * @param[in,out] handle  Handle from ee24_init().
- * @return How the last read or write ended: EE24_ERR_NONE when it worked.
- */
-ee24_err_t ee24_wait(ee24_t *handle)
-{
-    assert_param(handle != NULL);
-
-    while (ee24_process(handle))
-    {
-#if (EE24_TRANSFER == EE24_TRANSFER_POLLING)
-        /* A read by polling moves a piece with every step and waits for
-           nothing, so a pause would only slow it down. A yield gives the
-           threads of the same priority a turn between pieces instead. */
-        if (handle->job_state == EE24_JOB_READ)
-        {
-            osal_yield();
-        }
-        else
-#endif
-        {
-            /* The chip or the DMA has the job. */
-            osal_pause();
-        }
-    }
-
-    return handle->job_result;
+    return (err == EE24_ERR_BUSY) ? EE24_ERR_BUSY : handle->job_result;
 }
 
 #endif /* EE24_MODE == EE24_MODE_BLOCKING */
@@ -1048,10 +1007,6 @@ static void ee24_job_end(ee24_t *handle, ee24_err_t err)
 /**
  * @brief Wait for the job a call has just started, or pass on why it did not start.
  *
- * Only a call that started a job has one to wait for. One refused because a
- * job was already running started nothing, and waiting would finish that job
- * and report how it ended, as if it were this one.
- *
  * @param[in,out] handle  Handle from ee24_init().
  * @param[in]     err     What the call that starts the job returned.
  * @return How the job ended, or err when none started.
@@ -1060,9 +1015,33 @@ static ee24_err_t ee24_wait_started(ee24_t *handle, ee24_err_t err)
 {
     ee24_err_t result = err;
 
+    /* Only a call that started a job has one to wait for. One refused because
+       a job was already running started nothing, and waiting would finish that
+       job and report how it ended, as if it were this one. */
     if (result == EE24_ERR_NONE)
     {
-        result = ee24_wait(handle);
+        result = ee24_process(handle);
+
+        while (result == EE24_ERR_BUSY)
+        {
+#if (EE24_TRANSFER == EE24_TRANSFER_POLLING)
+            /* A read by polling moves a piece with every step and waits for
+               nothing, so a pause would only slow it down. A yield gives the
+               threads of the same priority a turn between pieces instead. */
+            if (handle->job_state == EE24_JOB_READ)
+            {
+                osal_yield();
+            }
+            else
+#endif
+            {
+                /* The chip or the DMA has the job. With an RTOS a tick's
+                   sleep, so every other thread runs, and without one none. */
+                osal_pause();
+            }
+
+            result = ee24_process(handle);
+        }
     }
 
     return result;

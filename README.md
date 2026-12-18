@@ -142,7 +142,7 @@ ee24's settings are in `ee24_config.h`, between its `USER CODE` lines.
 | Value | What you call |
 |---|---|
 | `EE24_MODE_BLOCKING` | `ee24_read()` and `ee24_write()`, which return once done. The default |
-| `EE24_MODE_NON_BLOCKING` | `ee24_read_nb()` and `ee24_write_nb()`, which start a job and return at once, then `ee24_process()` or `ee24_wait()`, as [below](#jobs-ee24_mode_non_blocking). `ee24_read()` and `ee24_write()` are there too |
+| `EE24_MODE_NON_BLOCKING` | `ee24_read_nb()` and `ee24_write_nb()`, which start a job and return at once, then `ee24_process()`, as [below](#jobs-ee24_mode_non_blocking). `ee24_read()` and `ee24_write()` are there too |
 
 Pick blocking unless your code has something else to do while the chip works. Writing 1 KB to a 24C256 is 32 pages of up to 5 ms each, so `ee24_write()` returns after about 100 ms. With an RTOS your other threads run meanwhile, and blocking is all you need. Without one, a main loop that must keep running wants `ee24_write_nb()`, which returns in under a millisecond.
 
@@ -279,29 +279,34 @@ An EEPROM cell survives around a million writes. That is a lot for a setting a p
 
 `ee24_write()` returns once the chip has stored the last page. Each page takes the chip up to 5 ms, so 1 KB on a 24C256, 32 pages, keeps the call about 100 ms. With an RTOS your other threads run meanwhile. Without one your code does nothing else for those 100 ms, and that is what `EE24_MODE_NON_BLOCKING` and its `_nb` calls are for.
 
-`ee24_read_nb()` and `ee24_write_nb()` start a job: the call does the first piece and returns at once, under a millisecond at 400 kHz. A write sends a page, and the chip stores it by itself, so the CPU is yours meanwhile. A read by polling moves one piece of `EE24_POLL_CHUNK` bytes per call; with DMA it moves by itself. Two calls follow a job:
+`ee24_read_nb()` and `ee24_write_nb()` start a job: the call does the first piece and returns at once, under a millisecond at 400 kHz. A write sends a page, and the chip stores it by itself, so the CPU is yours meanwhile. A read by polling moves one piece of `EE24_POLL_CHUNK` bytes per call; with DMA it moves by itself. Then:
 
-- `ee24_process()` moves the job one step and returns: `true` while it runs. For a write it asks the chip whether it has stored the page, and once it has, sends the next one. For a read by polling it reads the next piece. Call it from a state machine or the main loop.
-- `ee24_wait()` calls `ee24_process()` until the job has ended, and returns how it ended. With an RTOS it sleeps a millisecond at a time through osal while the chip or the DMA has the job, so other threads run. Without one nothing else could run meanwhile, so it takes the next step at once and the job ends as soon as it can. The pieces of a read by polling it reads one after the other either way. Called once `ee24_process()` has said `false`, it returns at once.
+- `ee24_process()` moves the job one step and returns `EE24_ERR_BUSY` while it runs, then how it ended, `EE24_ERR_NONE` when it worked. Asked again, it says the same until the next job. For a write it asks the chip whether it has stored the page, and once it has, sends the next one. For a read by polling it reads the next piece. Call it from a state machine or the main loop.
 
 ```c
 /* In a state machine: start the write, and come back to it. */
 case STATE_SAVE:
-    ee24_write_nb(&eeprom, 0, (const uint8_t *)&settings, sizeof(settings));
-    state = STATE_SAVING;
+    if (ee24_write_nb(&eeprom, 0, (const uint8_t *)&settings, sizeof(settings)) != EE24_ERR_BUSY)
+    {
+        state = STATE_SAVING;
+    }
     break;
 
 case STATE_SAVING:
-    if (!ee24_process(&eeprom))
+    err = ee24_process(&eeprom);
+
+    if (err != EE24_ERR_BUSY)
     {
-        state = (ee24_wait(&eeprom) == EE24_ERR_NONE) ? STATE_IDLE : STATE_FAILED;
+        state = (err == EE24_ERR_NONE) ? STATE_IDLE : STATE_FAILED;
     }
     break;
 ```
 
-A page goes out, and a piece is read, only when `ee24_process()` or `ee24_wait()` asks, so a state machine that comes back every 10 ms writes one page, or reads one piece, every 10 ms. Come back every millisecond, or less, and a job runs as fast as the chip and the bus allow.
+A page goes out, and a piece is read, only when `ee24_process()` asks, so a state machine that comes back every 10 ms writes one page, or reads one piece, every 10 ms. Come back every millisecond, or less, and a job runs as fast as the chip and the bus allow.
 
-`ee24_wait()` also reports a `_nb` call that was refused at once, past the end of the chip for one. Until a job has ended, its buffer must stay where it is and unchanged, and any other ee24 call on that chip returns `EE24_ERR_BUSY`, the calls that wait included. Each step of a job keeps to its own time from `ee24_config.h`, and a step that takes longer ends the job with `EE24_ERR_TIMEOUT`.
+`EE24_ERR_BUSY` from a `_nb` call has to be looked at there and then, as above. It means another job still runs on that chip, and nothing of yours was started. `ee24_process()` would tell you how that other job ended, and the chip would still hold the old settings. So stay where you are and try again.
+
+Any other error can wait: `ee24_process()` also reports a `_nb` call that was refused at once, past the end of the chip for one. Until a job has ended, its buffer must stay where it is and unchanged, and any other ee24 call on that chip returns `EE24_ERR_BUSY`, the calls that wait included. Each step of a job keeps to its own time from `ee24_config.h`, and a step that takes longer ends the job with `EE24_ERR_TIMEOUT`.
 
 ### The address
 
@@ -350,7 +355,7 @@ On an F7 or H7 with the data cache on, the DMA and the CPU can see different cop
 
 ### With an RTOS
 
-Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. Blocking, that is every call: two threads that read and write the same chip simply take turns. While a job waits for the chip or the DMA, `ee24_read()`, `ee24_write()` and `ee24_wait()` sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
+Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. Blocking, that is every call: two threads that read and write the same chip simply take turns. While a job waits for the chip or the DMA, `ee24_read()` and `ee24_write()` sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
 
 Start the RTOS first. With one set, call every ee24 function from a thread, `ee24_init()` included, and never from `main()` before the kernel starts: the mutex and the sleeps need a running RTOS. So settings are loaded at the top of your first thread:
 
@@ -367,7 +372,7 @@ void StartDefaultTask(void *argument)
 }
 ```
 
-With `EE24_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `ee24_process()` or `ee24_wait()` sees it end, so call those from the thread that started it. A call from another thread while a job runs gets `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `ee24_process()` and `ee24_wait()`, to one thread, and let no other thread use that chip: `ee24_wait()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. `ee24_wait()` sleeps between its questions; a loop of your own around `ee24_process()` should too, `osDelay(1)` for one, rather than spin.
+With `EE24_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `ee24_process()` sees it end, so call that from the thread that started it. A call from another thread while a job runs gets `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `ee24_process()`, to one thread, and let no other thread use that chip: `ee24_process()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. A loop of your own around `ee24_process()` should sleep between its questions, `osDelay(1)` for one, rather than spin.
 
 The mutex is per chip, not per bus. Two chips on one bus used from two threads at once would collide on the bus. Usually the HAL refuses the second transfer, which comes back as `EE24_ERR_I2C`, but that is luck rather than safety. Use both chips from one thread, or guard the bus with a mutex of your own.
 
@@ -391,8 +396,7 @@ With `EE24_MODE_NON_BLOCKING`, four more:
 |---|---|
 | `ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t len)` | Start reading `len` bytes from `address`, as a job, and return at once |
 | `ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len)` | Start writing `len` bytes to `address`, as a job, and return at once |
-| `bool ee24_process(ee24_t *handle)` | Move the job one step, and return at once: `true` while it runs |
-| `ee24_err_t ee24_wait(ee24_t *handle)` | Wait until the job has ended, and return how it ended |
+| `ee24_err_t ee24_process(ee24_t *handle)` | Move the job one step, and return at once: `EE24_ERR_BUSY` while it runs, then how it ended |
 
 | Error | Means |
 |---|---|
@@ -477,7 +481,7 @@ __HAL_RCC_I2C1_CLK_ENABLE();
 
 Use `I2C2` in both names for the second bus.
 
-**`EE24_ERR_BUSY` from a read or a write.** A job started with a `_nb` call is still running on that chip. Call `ee24_wait()`, or wait for `ee24_process()` to say `false`, before the next call.
+**`EE24_ERR_BUSY` from a read or a write.** A job started with a `_nb` call is still running on that chip. Call `ee24_process()` until it no longer says `EE24_ERR_BUSY`, before the next call.
 
 **With DMA, every read or write ends in `EE24_ERR_TIMEOUT`.** The DMA transfer never finishes. Check that the I2C has a DMA stream for RX and for TX, and that the I2C event and error interrupts are enabled in CubeMX's NVIC settings.
 

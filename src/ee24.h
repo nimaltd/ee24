@@ -138,7 +138,7 @@ typedef enum
     EE24_ERR_I2C     = 3, /**< The chip did not answer, or the I2C transfer failed.  */
     EE24_ERR_TIMEOUT = 4, /**< Not finished in the time ee24_config.h allows.        */
     EE24_ERR_MUTEX   = 5, /**< The RTOS could not create or take the mutex.          */
-    EE24_ERR_BUSY    = 6, /**< A _nb job still runs: see ee24_process().             */
+    EE24_ERR_BUSY    = 6, /**< A job still runs: ask ee24_process() again.           */
 
 } ee24_err_t;
 
@@ -162,7 +162,7 @@ typedef struct
     size_t            job_left;     /**< Bytes still to go, that piece included.        */
     uint32_t          job_address;  /**< Where in the chip that piece goes.             */
     uint32_t          job_start;    /**< HAL_GetTick() when it started.                 */
-    ee24_err_t        job_result;   /**< How the last job ended, for ee24_wait().       */
+    ee24_err_t        job_result;   /**< How the last job ended, for ee24_process().    */
     uint8_t           job_state;    /**< What the job is doing.                         */
 #endif
 
@@ -210,15 +210,9 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
 
 /*****************************************************************************************************/
 /**
- * @brief Move the running job one step, and say whether it still runs. Returns at once.
+ * @brief Move the job one step: EE24_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
-bool ee24_process(ee24_t *handle);
-
-/*****************************************************************************************************/
-/**
- * @brief Wait until the running job has ended, and say how it ended.
- */
-ee24_err_t ee24_wait(ee24_t *handle);
+ee24_err_t ee24_process(ee24_t *handle);
 
 #endif /* EE24_MODE == EE24_MODE_NON_BLOCKING */
 

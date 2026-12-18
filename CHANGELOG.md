@@ -40,8 +40,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   that is the default: the smallest code, and a 24 byte handle with no job in
   it. With `EE24_MODE_NON_BLOCKING`, `ee24_read_nb()` and `ee24_write_nb()`
   start a read or a write as a job and return at once, by polling as well as
-  by DMA, `ee24_process()` moves it on and says whether it still runs, and
-  `ee24_wait()` waits for it. By polling a job reads at most
+  by DMA, and `ee24_process()` moves it on: `EE24_ERR_BUSY` while it runs,
+  then how it ended. By polling a job reads at most
   `EE24_POLL_CHUNK` bytes per call, 32 as shipped, as long as writing a page
   takes.
 - **No timeout argument.** The times are set once in `ee24_config.h`, for each
@@ -75,8 +75,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   with `EE24_ERR_TIMEOUT`, and the I2C is set up again so the next call can
   use it.
 - `EE24_MODE`, and with `EE24_MODE_NON_BLOCKING` `ee24_read_nb()`,
-  `ee24_write_nb()`, `ee24_process()` and `ee24_wait()`, to run a read or a
-  write as a job from a state machine, or to wait for it.
+  `ee24_write_nb()` and `ee24_process()`, to run a read or a write as a job
+  from a state machine.
 - Error values that say what went wrong: `EE24_ERR_INVALID`, `EE24_ERR_RANGE`,
   `EE24_ERR_I2C`, `EE24_ERR_TIMEOUT`, `EE24_ERR_MUTEX` and `EE24_ERR_BUSY`.
 - An address for each way the A0, A1 and A2 pins can be wired, from
@@ -115,7 +115,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   A0 on a 24C04, bytes 0 to 255 were read from and written to 256 to 511.
   `ee24_init()` now ignores those pins, as the chip does.
 - A `_nb` call refused with `EE24_ERR_BUSY` no longer changes what
-  `ee24_wait()` reports: the job that runs, or has just ended, keeps its own
+  `ee24_process()` reports: the job that runs, or has just ended, keeps its own
   result.
 - A transfer the HAL refused because the bus was busy is `EE24_ERR_I2C`. It
   could be reported as `EE24_ERR_TIMEOUT`, from an error the transfer before
