@@ -144,27 +144,47 @@ typedef enum
 
 /*****************************************************************************************************/
 /**
+ * @brief What is known of the chip.
+ */
+typedef struct
+{
+    uint32_t size;      /**< Bytes in the chip, 0 until ee24_init() works. */
+    uint8_t  page_size; /**< Most one write may carry without wrapping.    */
+
+} ee24_info_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    I2C_HandleTypeDef *hi2c;       /**< The bus the chip is on.                        */
+    GPIO_TypeDef      *wp_port;    /**< Write protect port, NULL when not wired.       */
+    uint16_t          wp_pin;      /**< Write protect pin.                             */
+    uint16_t          read_size;   /**< Most one read may carry: a block, or 32 KB.    */
+    uint16_t          mem_size;    /**< I2C_MEMADD_SIZE_8BIT or _16BIT.                */
+    uint8_t           dev_address; /**< I2C address, with the pins the chip ignores 0. */
+    osal_mutex_t      mutex;       /**< Lets one thread use the chip at a time.        */
+#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
+    uint8_t           *job_data;   /**< The piece under way, in the caller's buffer.   */
+    size_t            job_left;    /**< Bytes still to go, that piece included.        */
+    uint32_t          job_address; /**< Where in the chip that piece goes.             */
+    uint32_t          job_start;   /**< HAL_GetTick() when it started.                 */
+    ee24_err_t        job_result;  /**< How the last job ended, for ee24_process().    */
+    uint8_t           job_state;   /**< What the job is doing.                         */
+#endif
+
+} ee24_priv_t;
+
+/*****************************************************************************************************/
+/**
  * @brief One EEPROM chip. Declare one per chip and hand it to ee24_init().
  */
 typedef struct
 {
-    I2C_HandleTypeDef *hi2c;        /**< The bus the chip is on.                        */
-    GPIO_TypeDef      *wp_port;     /**< Write protect port, NULL when not wired.       */
-    uint32_t          size;         /**< Bytes in the chip, 0 until ee24_init() works.  */
-    uint16_t          wp_pin;       /**< Write protect pin.                             */
-    uint16_t          read_size;    /**< Most one read may carry: a block, or 32 KB.    */
-    uint16_t          mem_size;     /**< I2C_MEMADD_SIZE_8BIT or _16BIT.                */
-    uint8_t           page_size;    /**< Most one write may carry without wrapping.     */
-    uint8_t           dev_address;  /**< I2C address, with the pins the chip ignores 0. */
-    osal_mutex_t      mutex;        /**< Lets one thread use the chip at a time.        */
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
-    uint8_t           *job_data;    /**< The piece under way, in the caller's buffer.   */
-    size_t            job_left;     /**< Bytes still to go, that piece included.        */
-    uint32_t          job_address;  /**< Where in the chip that piece goes.             */
-    uint32_t          job_start;    /**< HAL_GetTick() when it started.                 */
-    ee24_err_t        job_result;   /**< How the last job ended, for ee24_process().    */
-    uint8_t           job_state;    /**< What the job is doing.                         */
-#endif
+    ee24_info_t info; /**< What is known of the chip, for you to read. */
+    ee24_priv_t priv; /**< The library's own.                          */
 
 } ee24_t;
 

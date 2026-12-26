@@ -156,13 +156,13 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
         /* A size of 0 marks the handle as not set up, and read and write
            refuse it. It stays 0 until every step below has worked, so a
            handle whose setup failed half way is never used. */
-        handle->size = 0U;
+        handle->info.size = 0U;
 
 #if (EE24_MODE == EE24_MODE_NON_BLOCKING)
         /* No job runs on a new handle. Left as it was, a handle full of
            rubbish would refuse every call as busy. */
-        handle->job_state  = EE24_JOB_IDLE;
-        handle->job_result = EE24_ERR_NONE;
+        handle->priv.job_state  = EE24_JOB_IDLE;
+        handle->priv.job_result = EE24_ERR_NONE;
 #endif
 
         /* A size that is not a 24xx part is refused here, before anything is
@@ -172,38 +172,38 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
             break;
         }
 
-        handle->hi2c    = hi2c;
-        handle->wp_port = wp_port;
-        handle->wp_pin  = wp_pin;
+        handle->priv.hi2c    = hi2c;
+        handle->priv.wp_port = wp_port;
+        handle->priv.wp_pin  = wp_pin;
 
         /* Everything that depends only on the chip is worked out once, here,
            so a read or a write only has to look it up. The size comes last of
            all, below. */
-        handle->page_size = ee24_page_size(size_kbit);
-        handle->read_size = ee24_read_size(size_kbit);
+        handle->info.page_size = ee24_page_size(size_kbit);
+        handle->priv.read_size = ee24_read_size(size_kbit);
 
         /* From 24C32 up the memory address goes out as two bytes, below that
            as one. */
-        handle->mem_size = (size_kbit >= 32U) ? (uint16_t)I2C_MEMADD_SIZE_16BIT
-                                              : (uint16_t)I2C_MEMADD_SIZE_8BIT;
+        handle->priv.mem_size = (size_kbit >= 32U) ? (uint16_t)I2C_MEMADD_SIZE_16BIT
+                                                   : (uint16_t)I2C_MEMADD_SIZE_8BIT;
 
         /* A 24C04 to 24C16 ignores the address pins its block number takes,
            so they are cleared here. Left set, a chip with A0 tied high would
            have its first block read from its second. */
-        handle->dev_address = (uint8_t)(dev_address & (uint8_t)~ee24_block_bits(size_kbit));
+        handle->priv.dev_address = (uint8_t)(dev_address & (uint8_t)~ee24_block_bits(size_kbit));
 
         /* Protected from the start. A write releases it only while it runs. */
         ee24_write_protect(handle, GPIO_PIN_SET);
 
         /* Does a chip answer at this address? Most do at once. */
         start  = HAL_GetTick();
-        status = HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
+        status = HAL_I2C_IsDeviceReady(hi2c, handle->priv.dev_address, EE24_INIT_TRIALS,
                                        EE24_INIT_TIMEOUT_MS);
 
         while ((status != HAL_OK) && (ee24_remaining(start, EE24_INIT_STORE_MS) > 0U))
         {
             osal_pause();
-            status = HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
+            status = HAL_I2C_IsDeviceReady(hi2c, handle->priv.dev_address, EE24_INIT_TRIALS,
                                            EE24_INIT_TIMEOUT_MS);
         }
 
@@ -217,15 +217,15 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
            behind, and calling init again makes only one. Without an RTOS osal
            makes nothing, and with one it most often fails for a heap that is
            too small. */
-        if (osal_mutex_create(&handle->mutex) != OSAL_ERR_NONE)
+        if (osal_mutex_create(&handle->priv.mutex) != OSAL_ERR_NONE)
         {
             err = EE24_ERR_MUTEX;
             break;
         }
 
         /* Only now may a read or a write use it. */
-        handle->size = size;
-        err          = EE24_ERR_NONE;
+        handle->info.size = size;
+        err               = EE24_ERR_NONE;
     }
     while (false);
 
@@ -271,7 +271,7 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
             while ((err == EE24_ERR_NONE) && (done < len))
             {
                 uint32_t at   = address + (uint32_t)done;
-                uint32_t step = ee24_chunk(at, len - done, handle->read_size);
+                uint32_t step = ee24_chunk(at, len - done, handle->priv.read_size);
 
                 err = ee24_receive(handle, at, &data[done], step);
 
@@ -292,7 +292,7 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
                 done += step;
             }
 
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -342,7 +342,7 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
             while ((err == EE24_ERR_NONE) && (done < len))
             {
                 uint32_t at   = address + (uint32_t)done;
-                uint32_t step = ee24_chunk(at, len - done, handle->page_size);
+                uint32_t step = ee24_chunk(at, len - done, handle->info.page_size);
 
                 err = ee24_send(handle, at, (uint8_t *)&data[done], step);
 
@@ -362,7 +362,7 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
             }
 
             ee24_write_protect(handle, GPIO_PIN_SET);
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -403,7 +403,7 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
         if (err == EE24_ERR_NONE)
         {
             err = ee24_wait_started(handle, ee24_read_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -443,7 +443,7 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
         if (err == EE24_ERR_NONE)
         {
             err = ee24_wait_started(handle, ee24_write_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->mutex);
+            osal_mutex_unlock(&handle->priv.mutex);
         }
     }
 
@@ -483,10 +483,10 @@ ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t 
         if (err == EE24_ERR_NONE)
         {
             /* The mutex is held until the job ends. */
-            handle->job_state   = EE24_JOB_READ;
-            handle->job_data    = data;
-            handle->job_left    = len;
-            handle->job_address = address;
+            handle->priv.job_state   = EE24_JOB_READ;
+            handle->priv.job_data    = data;
+            handle->priv.job_left    = len;
+            handle->priv.job_address = address;
 
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
             /* The DMA brings each piece in, and ee24_process() starts the next. */
@@ -515,7 +515,7 @@ ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t 
        runs, or has just ended, is another call's, and so is its result. */
     if (err != EE24_ERR_BUSY)
     {
-        handle->job_result = err;
+        handle->priv.job_result = err;
     }
 
     return err;
@@ -558,10 +558,10 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
                it, so casting the const away is safe. */
             ee24_write_protect(handle, GPIO_PIN_RESET);
 
-            handle->job_data    = (uint8_t *)data;
-            handle->job_left    = len;
-            handle->job_address = address;
-            err                 = ee24_job_send(handle);
+            handle->priv.job_data    = (uint8_t *)data;
+            handle->priv.job_left    = len;
+            handle->priv.job_address = address;
+            err                      = ee24_job_send(handle);
 
             if (err != EE24_ERR_NONE)
             {
@@ -575,7 +575,7 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
        runs, or has just ended, is another call's, and so is its result. */
     if (err != EE24_ERR_BUSY)
     {
-        handle->job_result = err;
+        handle->priv.job_result = err;
     }
 
     return err;
@@ -601,19 +601,19 @@ ee24_err_t ee24_process(ee24_t *handle)
 
     assert_param(handle != NULL);
 
-    if (handle->job_state == EE24_JOB_STORE)
+    if (handle->priv.job_state == EE24_JOB_STORE)
     {
         /* The chip is storing a page: ask it once whether it has finished. */
         err = ee24_job_stored(handle);
     }
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
-    else if (handle->job_state != EE24_JOB_IDLE)
+    else if (handle->priv.job_state != EE24_JOB_IDLE)
     {
         /* Data is moving: ask the HAL once whether the DMA has finished. */
         err = ee24_job_moved(handle);
     }
 #else
-    else if (handle->job_state == EE24_JOB_READ)
+    else if (handle->priv.job_state == EE24_JOB_READ)
     {
         /* A read: the next piece, now. */
         err = ee24_job_read(handle);
@@ -626,12 +626,12 @@ ee24_err_t ee24_process(ee24_t *handle)
 
     /* Ended, well or not: the chip and the mutex are given back, and how it
        ended is kept for the next question. */
-    if ((err != EE24_ERR_BUSY) && (handle->job_state != EE24_JOB_IDLE))
+    if ((err != EE24_ERR_BUSY) && (handle->priv.job_state != EE24_JOB_IDLE))
     {
         ee24_job_end(handle, err);
     }
 
-    return (err == EE24_ERR_BUSY) ? EE24_ERR_BUSY : handle->job_result;
+    return (err == EE24_ERR_BUSY) ? EE24_ERR_BUSY : handle->priv.job_result;
 }
 
 #endif /* EE24_MODE == EE24_MODE_BLOCKING */
@@ -835,18 +835,19 @@ static ee24_err_t ee24_job_send(ee24_t *handle)
 {
     ee24_err_t err = EE24_ERR_NONE;
 
-    err = ee24_send(handle, handle->job_address, handle->job_data,
-                    ee24_chunk(handle->job_address, handle->job_left, handle->page_size));
+    err = ee24_send(handle, handle->priv.job_address, handle->priv.job_data,
+                    ee24_chunk(handle->priv.job_address, handle->priv.job_left,
+                               handle->info.page_size));
 
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
     /* The DMA sends the page, and ee24_process() sees it go. */
-    handle->job_state = EE24_JOB_SEND;
+    handle->priv.job_state = EE24_JOB_SEND;
 #else
     /* The page is out, and the chip stores it now. */
-    handle->job_state = EE24_JOB_STORE;
+    handle->priv.job_state = EE24_JOB_STORE;
 #endif
 
-    handle->job_start = HAL_GetTick();
+    handle->priv.job_start = HAL_GetTick();
 
     return err;
 }
@@ -862,12 +863,13 @@ static ee24_err_t ee24_job_send(ee24_t *handle)
  */
 static ee24_err_t ee24_job_receive(ee24_t *handle)
 {
-    handle->job_start = HAL_GetTick();
+    handle->priv.job_start = HAL_GetTick();
 
     /* To the end of the block, or 32 KB, or less when that is all there is.
        Each piece is a transfer of its own, with its own address. */
-    return ee24_receive(handle, handle->job_address, handle->job_data,
-                        ee24_chunk(handle->job_address, handle->job_left, handle->read_size));
+    return ee24_receive(handle, handle->priv.job_address, handle->priv.job_data,
+                        ee24_chunk(handle->priv.job_address, handle->priv.job_left,
+                                   handle->priv.read_size));
 }
 
 /*****************************************************************************************************/
@@ -880,10 +882,10 @@ static ee24_err_t ee24_job_receive(ee24_t *handle)
  */
 static ee24_err_t ee24_job_moved(ee24_t *handle)
 {
-    bool       read = (handle->job_state == EE24_JOB_READ);
-    uint32_t   step = ee24_chunk(handle->job_address, handle->job_left,
-                                 read ? handle->read_size : handle->page_size);
-    ee24_err_t err  = ee24_moved(handle, handle->job_start, step);
+    bool       read = (handle->priv.job_state == EE24_JOB_READ);
+    uint32_t   step = ee24_chunk(handle->priv.job_address, handle->priv.job_left,
+                                 read ? handle->priv.read_size : handle->info.page_size);
+    ee24_err_t err  = ee24_moved(handle, handle->priv.job_start, step);
 
     if ((err == EE24_ERR_NONE) && read)
     {
@@ -897,9 +899,9 @@ static ee24_err_t ee24_job_moved(ee24_t *handle)
     else if (err == EE24_ERR_NONE)
     {
         /* The page is out. The chip stores it now, and its time starts. */
-        handle->job_state = EE24_JOB_STORE;
-        handle->job_start = HAL_GetTick();
-        err               = EE24_ERR_BUSY;
+        handle->priv.job_state = EE24_JOB_STORE;
+        handle->priv.job_start = HAL_GetTick();
+        err                    = EE24_ERR_BUSY;
     }
     else
     {
@@ -921,7 +923,8 @@ static ee24_err_t ee24_job_moved(ee24_t *handle)
  */
 static ee24_err_t ee24_job_read(ee24_t *handle)
 {
-    uint32_t   step = ee24_chunk(handle->job_address, handle->job_left, handle->read_size);
+    uint32_t   step = ee24_chunk(handle->priv.job_address, handle->priv.job_left,
+                                 handle->priv.read_size);
     ee24_err_t err  = EE24_ERR_NONE;
 
     /* To the end of the block or 32 KB, and no more than EE24_POLL_CHUNK, so
@@ -931,7 +934,7 @@ static ee24_err_t ee24_job_read(ee24_t *handle)
         step = EE24_POLL_CHUNK;
     }
 
-    err = ee24_receive(handle, handle->job_address, handle->job_data, step);
+    err = ee24_receive(handle, handle->priv.job_address, handle->priv.job_data, step);
 
     if ((err == EE24_ERR_NONE) && ee24_job_advance(handle, step))
     {
@@ -953,12 +956,12 @@ static ee24_err_t ee24_job_read(ee24_t *handle)
  */
 static ee24_err_t ee24_job_stored(ee24_t *handle)
 {
-    ee24_err_t err = ee24_stored(handle, handle->job_address, handle->job_start);
+    ee24_err_t err = ee24_stored(handle, handle->priv.job_address, handle->priv.job_start);
 
     /* Stored: on to the next page, if there is one. */
     if ((err == EE24_ERR_NONE) &&
-        ee24_job_advance(handle, ee24_chunk(handle->job_address, handle->job_left,
-                                            handle->page_size)))
+        ee24_job_advance(handle, ee24_chunk(handle->priv.job_address, handle->priv.job_left,
+                                            handle->info.page_size)))
     {
         err = ee24_job_send(handle);
         err = (err == EE24_ERR_NONE) ? EE24_ERR_BUSY : err;
@@ -977,11 +980,11 @@ static ee24_err_t ee24_job_stored(ee24_t *handle)
  */
 static bool ee24_job_advance(ee24_t *handle, uint32_t step)
 {
-    handle->job_data     = &handle->job_data[step];
-    handle->job_address += step;
-    handle->job_left    -= step;
+    handle->priv.job_data     = &handle->priv.job_data[step];
+    handle->priv.job_address += step;
+    handle->priv.job_left    -= step;
 
-    return (handle->job_left > 0U);
+    return (handle->priv.job_left > 0U);
 }
 
 /*****************************************************************************************************/
@@ -995,14 +998,14 @@ static void ee24_job_end(ee24_t *handle, ee24_err_t err)
 {
     /* A write lifted write protect for the job, so it goes back on every way
        out, errors included. A read never touched it. */
-    if (handle->job_state != EE24_JOB_READ)
+    if (handle->priv.job_state != EE24_JOB_READ)
     {
         ee24_write_protect(handle, GPIO_PIN_SET);
     }
 
-    handle->job_state  = EE24_JOB_IDLE;
-    handle->job_result = err;
-    osal_mutex_unlock(&handle->mutex);
+    handle->priv.job_state  = EE24_JOB_IDLE;
+    handle->priv.job_result = err;
+    osal_mutex_unlock(&handle->priv.mutex);
 }
 
 /*****************************************************************************************************/
@@ -1030,7 +1033,7 @@ static ee24_err_t ee24_wait_started(ee24_t *handle, ee24_err_t err)
             /* A read by polling moves a piece with every step and waits for
                nothing, so a pause would only slow it down. A yield gives the
                threads of the same priority a turn between pieces instead. */
-            if (handle->job_state == EE24_JOB_READ)
+            if (handle->priv.job_state == EE24_JOB_READ)
             {
                 osal_yield();
             }
@@ -1064,20 +1067,20 @@ static ee24_err_t ee24_check(const ee24_t *handle, uint32_t address, size_t len)
 {
     ee24_err_t err = EE24_ERR_NONE;
 
-    if (handle->size == 0U)
+    if (handle->info.size == 0U)
     {
         /* A handle ee24_init() did not accept. A NULL pointer is the caller's
            bug, left to assert_param. */
         err = EE24_ERR_INVALID;
     }
 #if (EE24_MODE == EE24_MODE_NON_BLOCKING)
-    else if (handle->job_state != EE24_JOB_IDLE)
+    else if (handle->priv.job_state != EE24_JOB_IDLE)
     {
         /* One job at a time. ee24_process() says when the last has ended. */
         err = EE24_ERR_BUSY;
     }
 #endif
-    else if ((address > handle->size) || (len > (size_t)(handle->size - address)))
+    else if ((address > handle->info.size) || (len > (size_t)(handle->info.size - address)))
     {
         /* Past the end of the chip. Written as a subtraction, because address
            + len can wrap past zero and then look small enough. Sent anyway,
@@ -1102,7 +1105,7 @@ static ee24_err_t ee24_check(const ee24_t *handle, uint32_t address, size_t len)
 static ee24_err_t ee24_lock(ee24_t *handle)
 {
     /* Without an RTOS osal takes nothing and this always succeeds. */
-    osal_err_t lock = osal_mutex_lock(&handle->mutex, EE24_TIMEOUT_MUTEX_MS);
+    osal_err_t lock = osal_mutex_lock(&handle->priv.mutex, EE24_TIMEOUT_MUTEX_MS);
     ee24_err_t err  = EE24_ERR_NONE;
 
     if (lock == OSAL_ERR_TIMEOUT)
@@ -1140,11 +1143,11 @@ static ee24_err_t ee24_send(ee24_t *handle, uint32_t address, uint8_t *data, uin
 
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
     /* ee24_moved() sees it go, within the time its size gets. */
-    status = HAL_I2C_Mem_Write_DMA(handle->hi2c, target.dev_address, target.mem_address,
+    status = HAL_I2C_Mem_Write_DMA(handle->priv.hi2c, target.dev_address, target.mem_address,
                                    target.mem_size, data, (uint16_t)len);
 #else
     /* The HAL keeps to the time its size gets by itself. */
-    status = HAL_I2C_Mem_Write(handle->hi2c, target.dev_address, target.mem_address,
+    status = HAL_I2C_Mem_Write(handle->priv.hi2c, target.dev_address, target.mem_address,
                                target.mem_size, data, (uint16_t)len, ee24_transfer_time(len));
 #endif
 
@@ -1168,11 +1171,11 @@ static ee24_err_t ee24_receive(ee24_t *handle, uint32_t address, uint8_t *data, 
 
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
     /* ee24_moved() sees it arrive, within the time its size gets. */
-    status = HAL_I2C_Mem_Read_DMA(handle->hi2c, target.dev_address, target.mem_address,
+    status = HAL_I2C_Mem_Read_DMA(handle->priv.hi2c, target.dev_address, target.mem_address,
                                   target.mem_size, data, (uint16_t)len);
 #else
     /* The HAL keeps to the time its size gets by itself. */
-    status = HAL_I2C_Mem_Read(handle->hi2c, target.dev_address, target.mem_address,
+    status = HAL_I2C_Mem_Read(handle->priv.hi2c, target.dev_address, target.mem_address,
                               target.mem_size, data, (uint16_t)len, ee24_transfer_time(len));
 #endif
 
@@ -1195,7 +1198,7 @@ static ee24_err_t ee24_moved(ee24_t *handle, uint32_t start, uint32_t len)
 {
     ee24_err_t err = EE24_ERR_NONE;
 
-    if (HAL_I2C_GetState(handle->hi2c) != HAL_I2C_STATE_READY)
+    if (HAL_I2C_GetState(handle->priv.hi2c) != HAL_I2C_STATE_READY)
     {
         err = EE24_ERR_BUSY;
 
@@ -1206,12 +1209,12 @@ static ee24_err_t ee24_moved(ee24_t *handle, uint32_t start, uint32_t len)
                so the I2C is set up again from scratch, which CubeMX's
                HAL_I2C_MspInit() does with its DMA. Left as it is, the HAL
                would refuse every later transfer as busy. */
-            (void)HAL_I2C_DeInit(handle->hi2c);
-            (void)HAL_I2C_Init(handle->hi2c);
+            (void)HAL_I2C_DeInit(handle->priv.hi2c);
+            (void)HAL_I2C_Init(handle->priv.hi2c);
             err = EE24_ERR_TIMEOUT;
         }
     }
-    else if (HAL_I2C_GetError(handle->hi2c) != HAL_I2C_ERROR_NONE)
+    else if (HAL_I2C_GetError(handle->priv.hi2c) != HAL_I2C_ERROR_NONE)
     {
         /* Finished is not the same as finished well: no acknowledge, or a
            DMA error. */
@@ -1245,7 +1248,7 @@ static ee24_err_t ee24_stored(ee24_t *handle, uint32_t address, uint32_t start)
        answer means it has finished. This is the method the datasheets give,
        and it is usually well under the 5 to 10 ms a fixed wait would have to
        allow. The question is one byte long. */
-    if (HAL_I2C_IsDeviceReady(handle->hi2c, target.dev_address, 1U, ee24_transfer_time(1U))
+    if (HAL_I2C_IsDeviceReady(handle->priv.hi2c, target.dev_address, 1U, ee24_transfer_time(1U))
         != HAL_OK)
     {
         /* Still storing, or long past what any chip needs. */
@@ -1295,12 +1298,12 @@ static ee24_target_t ee24_target(const ee24_t *handle, uint32_t address)
 
     /* Only the address changes from one piece to the next. What depends on
        the chip alone was worked out by ee24_init(). */
-    target.mem_size = handle->mem_size;
+    target.mem_size = handle->priv.mem_size;
 
-    if (handle->mem_size == (uint16_t)I2C_MEMADD_SIZE_16BIT)
+    if (handle->priv.mem_size == (uint16_t)I2C_MEMADD_SIZE_16BIT)
     {
         /* Two address bytes reach the whole chip, at one I2C address. */
-        target.dev_address = handle->dev_address;
+        target.dev_address = handle->priv.dev_address;
         target.mem_address = (uint16_t)address;
     }
     else
@@ -1310,7 +1313,7 @@ static ee24_target_t ee24_target(const ee24_t *handle, uint32_t address)
            address lands in bit 1 of the 8 bit I2C address, and so on up.
            ee24_init() cleared those bits, so an OR puts them in. On a 24C01 or
            24C02 they are always 0. */
-        target.dev_address = (uint16_t)(handle->dev_address | ((address >> 7U) & 0x0EU));
+        target.dev_address = (uint16_t)(handle->priv.dev_address | ((address >> 7U) & 0x0EU));
         target.mem_address = (uint16_t)(address & 0xFFU);
     }
 
@@ -1395,8 +1398,8 @@ static ee24_err_t ee24_i2c_error(const ee24_t *handle, HAL_StatusTypeDef status)
         /* A transfer that ran out of time comes back as HAL_ERROR on some
            families and HAL_TIMEOUT on others, but the HAL notes it in the
            error code on all of them. */
-        err = ((HAL_I2C_GetError(handle->hi2c) & HAL_I2C_ERROR_TIMEOUT) != 0U) ? EE24_ERR_TIMEOUT
-                                                                               : EE24_ERR_I2C;
+        err = ((HAL_I2C_GetError(handle->priv.hi2c) & HAL_I2C_ERROR_TIMEOUT) != 0U) ? EE24_ERR_TIMEOUT
+                                                                                    : EE24_ERR_I2C;
     }
     else
     {
@@ -1416,8 +1419,8 @@ static ee24_err_t ee24_i2c_error(const ee24_t *handle, HAL_StatusTypeDef status)
 static void ee24_write_protect(const ee24_t *handle, GPIO_PinState state)
 {
     /* NULL means WP is not wired to the MCU, so there is nothing to drive. */
-    if (handle->wp_port != NULL)
+    if (handle->priv.wp_port != NULL)
     {
-        HAL_GPIO_WritePin(handle->wp_port, handle->wp_pin, state);
+        HAL_GPIO_WritePin(handle->priv.wp_port, handle->priv.wp_pin, state);
     }
 }
