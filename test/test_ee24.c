@@ -860,6 +860,21 @@ void test_init_waits_for_a_page_still_being_stored(void)
 
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE,
                           ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
+
+    /* Between two questions the other threads run. Bare metal has none. */
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+    TEST_ASSERT_TRUE_MESSAGE(sleeps >= 5, "init spun while the chip stored a page");
+#else
+    TEST_ASSERT_EQUAL_INT(0, sleeps);
+#endif
+
+    /* A chip that answers at once is asked once, with no sleep. */
+    sleeps     = 0;
+    chip.polls = 0;
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE,
+                          ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "slept with a chip that answered");
+    TEST_ASSERT_EQUAL_INT(1, chip.polls);
 }
 
 /*****************************************************************************************************/

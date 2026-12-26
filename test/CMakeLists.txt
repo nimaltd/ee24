@@ -19,7 +19,7 @@ target_compile_features(ee24 PUBLIC c_std_11)
 add_library(unity STATIC unity/unity.c)
 target_include_directories(unity PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/unity)
 
-set(EE24_WARNINGS -Wall -Wextra -Wpedantic -Werror -Wundef)
+set(EE24_WARNINGS -Wall -Wextra -Wpedantic -Werror -Wundef -Wformat -Wformat-security)
 
 # ee24 reaches the RTOS only through osal, and the fake osal in fake/ lets the
 # tests hold or refuse the mutex at will, so there is no build per RTOS: those

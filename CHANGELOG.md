@@ -92,6 +92,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- `ee24_init()` sleeps through osal between two questions, when the chip does not
+  answer at once. It asked 15 ms long with no pause, and no other thread ran.
 - `EE24_Init()` never cleared the lock flag. A handle declared as a local
   variable could start out locked, and the first read or write then waited for
   ever.

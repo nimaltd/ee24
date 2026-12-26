@@ -195,15 +195,17 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
         /* Protected from the start. A write releases it only while it runs. */
         ee24_write_protect(handle, GPIO_PIN_SET);
 
-        /* Does a chip answer at this address? */
-        start = HAL_GetTick();
+        /* Does a chip answer at this address? Most do at once. */
+        start  = HAL_GetTick();
+        status = HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
+                                       EE24_INIT_TIMEOUT_MS);
 
-        do
+        while ((status != HAL_OK) && (ee24_remaining(start, EE24_INIT_STORE_MS) > 0U))
         {
+            osal_pause();
             status = HAL_I2C_IsDeviceReady(hi2c, handle->dev_address, EE24_INIT_TRIALS,
                                            EE24_INIT_TIMEOUT_MS);
         }
-        while ((status != HAL_OK) && (ee24_remaining(start, EE24_INIT_STORE_MS) > 0U));
 
         if (status != HAL_OK)
         {
