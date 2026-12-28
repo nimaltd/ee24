@@ -23,9 +23,9 @@
  *              has passed its end. osal is a fake the tests control, so a
  *              mutex held by another thread or refused by the RTOS is tested
  *              here too, with no RTOS at all. The suite is built for each
- *              EE24_MODE and EE24_TRANSFER, with an RTOS and without one, and
- *              once with every time HAL_MAX_DELAY. A test of what only a job
- *              does is built only with EE24_MODE_NON_BLOCKING.
+ *              EE24_TRANSFER, with an RTOS and without one, and once with
+ *              every time HAL_MAX_DELAY. Each build runs the tests twice, with
+ *              the calls that wait and as jobs.
  */
 
 /*
@@ -50,17 +50,15 @@
 
 /* Which build this is. */
 #define USES_DMA            (EE24_TRANSFER == EE24_TRANSFER_DMA)
-#define USES_JOBS           (EE24_MODE == EE24_MODE_NON_BLOCKING)
 #define FOREVER             (EE24_TIMEOUT_TRANSFER_MS == HAL_MAX_DELAY)
 
-/* The most one read transfer carries in this build: 32 KB, and in a job by
-   polling no more than EE24_POLL_CHUNK either. */
-#define READ_PIECE          ((USES_DMA || !USES_JOBS) ? 32768U \
-                                                      : ((EE24_POLL_CHUNK < 32768U) ? EE24_POLL_CHUNK : 32768U))
+/* The most one read transfer carries: 32 KB, and in a job by polling no more
+   than EE24_POLL_CHUNK, which is never bigger. */
+#define READ_PIECE          ((USES_DMA || !through_jobs) ? 32768U : EE24_POLL_CHUNK)
 
-/* Calls that take a pointer, each tried with a NULL: init twice, read and
-   write twice each, and with jobs ee24_process(). */
-#define NULL_CALLS          (USES_JOBS ? 7 : 6)
+/* Calls that take a pointer, each tried with a NULL: init twice, each read and
+   each write twice, and ee24_process(). */
+#define NULL_CALLS          11
 
 /* Big enough for the largest chip, a 24C512. */
 #define CHIP_MAX_BYTES      65536U
@@ -143,6 +141,11 @@ static ee24_t            ee;
 static I2C_HandleTypeDef test_i2c;
 static GPIO_TypeDef      test_wp_port;
 
+/* How read_all() and the helpers beside it work: with the calls that wait, or
+   with a _nb call and ee24_process() until the job has ended. main() runs the
+   tests once each way. */
+static bool through_jobs = false;
+
 static uint32_t          now_us       = 0U;
 static uint32_t          tick_jump_ms = 0U;
 static int               gpio_writes  = 0;
@@ -198,9 +201,7 @@ static bool       chip_decode(uint16_t dev_address, uint16_t mem_address, uint16
 static ee24_err_t init_chip(uint16_t size_kbit, bool with_wp);
 static ee24_err_t init_chip_at(uint16_t size_kbit, uint16_t chip_address, uint8_t dev_address);
 static bool       job_running(void);
-#if USES_JOBS
 static ee24_err_t finish_job(void);
-#endif
 static ee24_err_t read_all(uint32_t address, uint8_t *data, size_t len);
 static ee24_err_t write_all(uint32_t address, const uint8_t *data, size_t len);
 static void       pattern_fill(uint32_t seed);
@@ -797,8 +798,8 @@ void test_a_chip_that_does_not_answer_is_reported(void)
 
     counts_clear();
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&ee, 0U, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_write(&ee, 0U, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, read_all(0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, write_all(0U, pattern, 1U));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.transfers, "a handle that failed init was used");
 }
 
@@ -815,14 +816,14 @@ void test_a_failed_init_leaves_the_handle_refused(void)
 
     TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID,
                           ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 250U, NULL, 0U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&ee, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, read_all(0U, readback, 1U));
 
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
     chip.present = false;
 
     TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C,
                           ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&ee, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, read_all(0U, readback, 1U));
 }
 
 /*****************************************************************************************************/
@@ -888,7 +889,7 @@ void test_a_busy_bus_is_not_a_timeout(void)
     chip.i2c_error = HAL_I2C_ERROR_TIMEOUT;
     chip.hal_busy  = true;
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, ee24_read(&ee, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, read_all(0U, readback, 1U));
 }
 
 /*****************************************************************************************************/
@@ -897,7 +898,7 @@ void test_a_busy_bus_is_not_a_timeout(void)
  */
 static void other_thread_reads(void)
 {
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(0U, readback, 1U));
 }
 
 /*****************************************************************************************************/
@@ -911,7 +912,7 @@ void test_another_thread_does_not_hide_an_error(void)
     chip.fail_write_at = chip.writes + 2;
     on_mutex_free      = other_thread_reads;
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, ee24_write(&ee, 0U, pattern, 40U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_I2C, write_all(0U, pattern, 40U));
     TEST_ASSERT_NULL_MESSAGE(on_mutex_free, "the other thread never ran");
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
 }
@@ -964,10 +965,10 @@ void test_past_the_end_is_refused(void)
 {
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_write(&ee, chip.size - 1U, pattern, 2U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_write(&ee, chip.size, pattern, 1U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_read(&ee, chip.size - 1U, readback, 2U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_read(&ee, 0U, readback, chip.size + 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, write_all(chip.size - 1U, pattern, 2U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, write_all(chip.size, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, read_all(chip.size - 1U, readback, 2U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, read_all(0U, readback, chip.size + 1U));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.transfers, "the bus was used for a bad range");
 }
 
@@ -979,9 +980,9 @@ void test_a_range_that_wraps_is_refused(void)
 {
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_read(&ee, 0xFFFFFFFFU, readback, 2U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_read(&ee, 16U, readback, SIZE_MAX));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_write(&ee, 16U, pattern, SIZE_MAX - 8U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, read_all(0xFFFFFFFFU, readback, 2U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, read_all(16U, readback, SIZE_MAX));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, write_all(16U, pattern, SIZE_MAX - 8U));
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 }
 
@@ -993,13 +994,13 @@ void test_zero_bytes_does_nothing(void)
 {
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write(&ee, 0U, pattern, 0U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, write_all(0U, pattern, 0U));
     TEST_ASSERT_FALSE_MESSAGE(job_running(), "nothing to do started a job");
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(0U, readback, 0U));
     TEST_ASSERT_FALSE(job_running());
 
     /* Nothing, just past the last byte, still fits. */
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, chip.size, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(chip.size, readback, 0U));
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_takes, "nothing to do still took the mutex");
 }
@@ -1110,12 +1111,11 @@ void test_a_read_is_split_at_every_block(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE((READ_PIECE >= 256U) ? 4 : pieces, chip.reads,
                                   "a block was split into more pieces than it needed");
 
-    /* By polling the CPU moves every piece, and the threads of the same
-       priority get a turn between two. In a job the call that starts it reads
-       the first piece and the wait's first step, which comes at once, the
-       second, so there is one yield fewer. With DMA nothing yields. */
-    TEST_ASSERT_EQUAL_INT_MESSAGE(USES_DMA ? 0 : (pieces - (USES_JOBS ? 2 : 1)), yields,
-                                  "did not yield between the pieces, or yielded with DMA");
+    /* By polling the CPU moves every piece, and in a call that waits the
+       threads of the same priority get a turn between two. A job never yields,
+       since its caller does other work between two, and nor does DMA. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE((USES_DMA || through_jobs) ? 0 : (pieces - 1), yields,
+                                  "did not yield between the pieces, or yielded for nothing");
 }
 
 /*****************************************************************************************************/
@@ -1278,7 +1278,6 @@ void test_a_chip_that_never_finishes_times_out(void)
     TEST_ASSERT_UINT32_WITHIN(2U, EE24_TIMEOUT_PAGE_MS + 1U, HAL_GetTick() - start);
     TEST_ASSERT_FALSE(job_running());
 
-#if USES_JOBS
     /* Followed by hand: the one call that sees the time run out says how the
        job ended. The chip answers again first, so it takes the page, and then
        never finishes that one either. */
@@ -1292,7 +1291,6 @@ void test_a_chip_that_never_finishes_times_out(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(EE24_ERR_TIMEOUT, ee24_process(&ee),
                                   "did not say how the job ended on the call that ended it");
     TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, ee24_process(&ee));
-#endif
 }
 
 /*****************************************************************************************************/
@@ -1401,13 +1399,16 @@ void test_write_protect_is_lifted_only_while_writing(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, true));
     TEST_ASSERT_TRUE_MESSAGE(chip.wp_high, "init left the chip unprotected");
 
-#if USES_JOBS
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write_nb(&ee, 100U, pattern, 70U));
-    TEST_ASSERT_FALSE_MESSAGE(chip.wp_high, "protected again while the job ran");
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, finish_job());
-#else
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write(&ee, 100U, pattern, 70U));
-#endif
+    if (through_jobs)
+    {
+        TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write_nb(&ee, 100U, pattern, 70U));
+        TEST_ASSERT_FALSE_MESSAGE(chip.wp_high, "protected again while the job ran");
+        TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, finish_job());
+    }
+    else
+    {
+        TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, write_all(100U, pattern, 70U));
+    }
 
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.writes_ignored, "wrote while still protected");
     TEST_ASSERT_EQUAL_MEMORY(pattern, &chip.mem[100], 70U);
@@ -1495,7 +1496,7 @@ void test_a_mutex_that_cannot_be_made_is_reported(void)
 
     counts_clear();
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&ee, 0U, readback, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, read_all(0U, readback, 1U));
     TEST_ASSERT_EQUAL_INT(0, mutex_takes);
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 }
@@ -1503,9 +1504,6 @@ void test_a_mutex_that_cannot_be_made_is_reported(void)
 /*****************************************************************************************************/
 /**
  * @brief Every call gives the mutex back as often as it took it, on every way out.
- *
- * A call that waits for a job takes it twice: once for the job, and once
- * around it until the result is read.
  */
 void test_every_call_gives_the_mutex_back(void)
 {
@@ -1524,7 +1522,7 @@ void test_every_call_gives_the_mutex_back(void)
     chip.write_cycle_us = 0xF0000000U;
     TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, write_all(0U, pattern, 1U));
 
-    TEST_ASSERT_EQUAL_INT(USES_JOBS ? 10 : 5, mutex_takes);
+    TEST_ASSERT_EQUAL_INT(5, mutex_takes);
     TEST_ASSERT_EQUAL_INT_MESSAGE(mutex_takes, mutex_gives, "the mutex was kept after a call");
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
@@ -1542,9 +1540,9 @@ void test_a_bad_argument_takes_no_mutex(void)
 
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_write(&ee, chip.size, pattern, 1U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, write_all(chip.size, pattern, 1U));
     TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&blank, 0U, readback, 1U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 0U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(0U, readback, 0U));
 
     TEST_ASSERT_EQUAL_INT(0, mutex_takes);
 }
@@ -1558,8 +1556,8 @@ void test_a_mutex_held_elsewhere_times_out(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
     lock_result = OSAL_ERR_TIMEOUT;
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, ee24_write(&ee, 0U, pattern, 4U));
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, ee24_read(&ee, 0U, readback, 4U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, write_all(0U, pattern, 4U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, read_all(0U, readback, 4U));
     TEST_ASSERT_FALSE_MESSAGE(job_running(), "a call that never had the chip left a job");
 
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.transfers, "used the bus without the mutex");
@@ -1575,12 +1573,12 @@ void test_a_refused_mutex_is_reported(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
 
     lock_result = OSAL_ERR_MUTEX;
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_MUTEX, ee24_read(&ee, 0U, readback, 4U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_MUTEX, read_all(0U, readback, 4U));
 
     /* osal answers this only for a NULL mutex, which ee24 never passes, but
        it must not read as success either. */
     lock_result = OSAL_ERR_INVALID;
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_MUTEX, ee24_write(&ee, 0U, pattern, 4U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_MUTEX, write_all(0U, pattern, 4U));
 
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_gives, "gave back a mutex it never had");
@@ -1644,7 +1642,6 @@ void test_the_wait_sleeps_only_with_an_rtos(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief With nothing running, ee24_process() says how the last job ended, at once.
@@ -1657,9 +1654,7 @@ void test_nothing_started_is_not_running(void)
     TEST_ASSERT_EQUAL_INT(0, sleeps);
     TEST_ASSERT_EQUAL_INT(0, chip.transfers);
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A write returns once its first page has started, and ee24_process() sends the others.
@@ -1685,9 +1680,7 @@ void test_a_write_returns_after_its_first_page(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_process(&ee));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "ee24_process() slept");
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief While a job runs every other call is refused as busy, with no traffic, and the job goes on.
@@ -1712,9 +1705,7 @@ void test_a_call_while_a_job_runs_is_refused(void)
                                   "a refused call took over the result of the job");
     TEST_ASSERT_EQUAL_MEMORY(pattern, chip.mem, 96U);
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief ee24_process() reports a call refused at once too, so simple code needs only it.
@@ -1738,8 +1729,6 @@ void test_process_reports_a_refused_call(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, ee24_read_nb(&ee, 0U, readback, 4U));
     TEST_ASSERT_EQUAL_INT(EE24_ERR_TIMEOUT, ee24_process(&ee));
 }
-#endif
-
 
 /*****************************************************************************************************/
 /**
@@ -1762,7 +1751,6 @@ void test_a_call_that_waits_returns_once_done(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A call that waits, refused while a _nb job runs, leaves that job alone.
@@ -1787,7 +1775,21 @@ void test_a_call_that_waits_leaves_a_running_job_alone(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, finish_job());
     TEST_ASSERT_EQUAL_MEMORY(pattern, chip.mem, 96U);
 }
-#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief A call that waits is no job, so ee24_process() still says how the last job ended.
+ */
+void test_a_call_that_waits_is_not_the_last_job(void)
+{
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_write_nb(&ee, chip.size, pattern, 1U));
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write(&ee, 0U, pattern, 4U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 4U));
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_RANGE, ee24_process(&ee));
+}
 
 /*****************************************************************************************************/
 /**
@@ -1841,7 +1843,6 @@ void test_each_transfer_gets_time_for_its_size(void)
     }
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief By polling a read goes a piece per call, none bigger than EE24_POLL_CHUNK.
@@ -1877,20 +1878,19 @@ void test_a_polling_read_goes_a_piece_at_a_time(void)
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_process(&ee));
 
-    /* A read that waits reads one piece after the other, with no sleep between. */
+    /* A read that waits takes it all in one transfer, whatever the piece size. */
     memset(readback, 0, 1000U);
-    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, read_all(7U, readback, 1000U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 7U, readback, 1000U));
     TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 1000U);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "slept between the pieces of a read");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(pieces + 1, chip.reads, "a read that waits went in pieces");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sleeps, "a read by polling slept");
 
     /* A read that fits in one piece is done when the call returns. */
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read_nb(&ee, 0U, readback, 16U));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mutex_held, "kept the mutex after a read in one piece");
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_process(&ee));
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A DMA read returns once it has started, and ee24_process() says when it is done.
@@ -1910,9 +1910,7 @@ void test_a_dma_read_returns_at_once(void)
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_process(&ee));
     TEST_ASSERT_EQUAL_INT(0, mutex_held);
 }
-#endif
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief A DMA write sends each page only once the chip has stored the one before.
@@ -1936,7 +1934,6 @@ void test_a_dma_write_goes_a_page_at_a_time(void)
     TEST_ASSERT_EQUAL_INT(3, chip.dma_transfers);
     TEST_ASSERT_EQUAL_MEMORY(pattern, chip.mem, 96U);
 }
-#endif
 
 /*****************************************************************************************************/
 /**
@@ -2032,7 +2029,6 @@ void test_for_ever_never_runs_out(void)
 
     TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, chip.poll_timeout);
 
-#if USES_JOBS
     /* Still waiting when the tick has gone all the way round, 49 days on,
        and not a millisecond short of for ever. No time passes on the bus, so
        the tick lands exactly one short of where the page's time started. */
@@ -2042,7 +2038,6 @@ void test_for_ever_never_runs_out(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(EE24_ERR_BUSY, ee24_process(&ee), "for ever ran out after 49 days");
     tick_jump_ms = 0U;
     TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, finish_job());
-#endif
 }
 
 /*****************************************************************************************************/
@@ -2053,83 +2048,95 @@ void test_for_ever_never_runs_out(void)
  */
 int main(void)
 {
+    int pass = 0;
+
     UNITY_BEGIN();
 
+    /* Everything twice: with the calls that wait, then as jobs. Both send a page
+       or a piece the same way, but each goes from one to the next on its own. */
+    for (pass = 0; pass < 2; pass++)
+    {
+        through_jobs = (pass == 1);
+        UnityPrint(through_jobs ? "As jobs:" : "With the calls that wait:");
+        UNITY_PRINT_EOL();
+
 #if FOREVER
-    /* Every other test expects the times ee24_config.h ships, and a chip that
-       never finishes would never let go. */
-    RUN_TEST(test_every_size_is_accepted);
-    RUN_TEST(test_for_ever_never_runs_out);
+        /* Every other test expects the times ee24_config.h ships, and a chip that
+           never finishes would never let go. */
+        RUN_TEST(test_every_size_is_accepted);
+        RUN_TEST(test_for_ever_never_runs_out);
 #else
-    RUN_TEST(test_every_size_is_accepted);
-    RUN_TEST(test_a_size_that_does_not_exist_is_refused);
-    RUN_TEST(test_null_pointers_are_caught_by_assert);
-    RUN_TEST(test_a_chip_that_does_not_answer_is_reported);
-    RUN_TEST(test_a_failed_init_leaves_the_handle_refused);
-    RUN_TEST(test_the_wrong_address_is_reported);
-    RUN_TEST(test_init_can_be_retried);
-    RUN_TEST(test_init_waits_for_a_page_still_being_stored);
-    RUN_TEST(test_a_busy_bus_is_not_a_timeout);
-    RUN_TEST(test_another_thread_does_not_hide_an_error);
-    RUN_TEST(test_a_handle_full_of_rubbish_works_after_init);
-    RUN_TEST(test_the_last_byte_is_in_range);
-    RUN_TEST(test_past_the_end_is_refused);
-    RUN_TEST(test_a_range_that_wraps_is_refused);
-    RUN_TEST(test_zero_bytes_does_nothing);
-    RUN_TEST(test_every_size_reads_back_what_was_written);
-    RUN_TEST(test_a_whole_24c512_reads_in_one_call);
-    RUN_TEST(test_a_write_is_split_at_every_page);
-    RUN_TEST(test_a_read_is_split_at_every_block);
-    RUN_TEST(test_each_block_has_its_own_address);
-    RUN_TEST(test_every_address_reaches_its_chip);
-    RUN_TEST(test_the_pins_a_small_chip_ignores_are_ignored);
-    RUN_TEST(test_a_write_waits_only_as_long_as_the_chip_needs);
-    RUN_TEST(test_the_chip_is_asked_every_millisecond);
-    RUN_TEST(test_the_chip_is_ready_when_the_wait_returns);
-    RUN_TEST(test_a_chip_that_never_finishes_times_out);
-    RUN_TEST(test_the_page_time_is_for_each_page);
-    RUN_TEST(test_a_bus_too_slow_times_out);
-    RUN_TEST(test_a_slow_bus_reads_a_whole_chip);
-    RUN_TEST(test_a_failed_write_is_reported);
-    RUN_TEST(test_a_failed_read_is_reported);
-    RUN_TEST(test_write_protect_is_lifted_only_while_writing);
-    RUN_TEST(test_write_protect_comes_back_after_an_error);
-    RUN_TEST(test_no_pin_is_touched_without_write_protect);
-    RUN_TEST(test_a_read_leaves_write_protect_alone);
+        RUN_TEST(test_every_size_is_accepted);
+        RUN_TEST(test_a_size_that_does_not_exist_is_refused);
+        RUN_TEST(test_null_pointers_are_caught_by_assert);
+        RUN_TEST(test_a_chip_that_does_not_answer_is_reported);
+        RUN_TEST(test_a_failed_init_leaves_the_handle_refused);
+        RUN_TEST(test_the_wrong_address_is_reported);
+        RUN_TEST(test_init_can_be_retried);
+        RUN_TEST(test_init_waits_for_a_page_still_being_stored);
+        RUN_TEST(test_a_busy_bus_is_not_a_timeout);
+        RUN_TEST(test_another_thread_does_not_hide_an_error);
+        RUN_TEST(test_a_handle_full_of_rubbish_works_after_init);
+        RUN_TEST(test_the_last_byte_is_in_range);
+        RUN_TEST(test_past_the_end_is_refused);
+        RUN_TEST(test_a_range_that_wraps_is_refused);
+        RUN_TEST(test_zero_bytes_does_nothing);
+        RUN_TEST(test_every_size_reads_back_what_was_written);
+        RUN_TEST(test_a_whole_24c512_reads_in_one_call);
+        RUN_TEST(test_a_write_is_split_at_every_page);
+        RUN_TEST(test_a_read_is_split_at_every_block);
+        RUN_TEST(test_each_block_has_its_own_address);
+        RUN_TEST(test_every_address_reaches_its_chip);
+        RUN_TEST(test_the_pins_a_small_chip_ignores_are_ignored);
+        RUN_TEST(test_a_write_waits_only_as_long_as_the_chip_needs);
+        RUN_TEST(test_the_chip_is_asked_every_millisecond);
+        RUN_TEST(test_the_chip_is_ready_when_the_wait_returns);
+        RUN_TEST(test_a_chip_that_never_finishes_times_out);
+        RUN_TEST(test_the_page_time_is_for_each_page);
+        RUN_TEST(test_a_bus_too_slow_times_out);
+        RUN_TEST(test_a_slow_bus_reads_a_whole_chip);
+        RUN_TEST(test_a_failed_write_is_reported);
+        RUN_TEST(test_a_failed_read_is_reported);
+        RUN_TEST(test_write_protect_is_lifted_only_while_writing);
+        RUN_TEST(test_write_protect_comes_back_after_an_error);
+        RUN_TEST(test_no_pin_is_touched_without_write_protect);
+        RUN_TEST(test_a_read_leaves_write_protect_alone);
 
-    RUN_TEST(test_init_makes_one_mutex_for_a_chip_that_answers);
-    RUN_TEST(test_a_mutex_that_cannot_be_made_is_reported);
-    RUN_TEST(test_every_call_gives_the_mutex_back);
-    RUN_TEST(test_a_bad_argument_takes_no_mutex);
-    RUN_TEST(test_a_mutex_held_elsewhere_times_out);
-    RUN_TEST(test_a_refused_mutex_is_reported);
-    RUN_TEST(test_the_mutex_wait_is_the_configured_one);
-    RUN_TEST(test_the_wait_sleeps_through_osal);
-    RUN_TEST(test_the_wait_sleeps_only_with_an_rtos);
+        RUN_TEST(test_init_makes_one_mutex_for_a_chip_that_answers);
+        RUN_TEST(test_a_mutex_that_cannot_be_made_is_reported);
+        RUN_TEST(test_every_call_gives_the_mutex_back);
+        RUN_TEST(test_a_bad_argument_takes_no_mutex);
+        RUN_TEST(test_a_mutex_held_elsewhere_times_out);
+        RUN_TEST(test_a_refused_mutex_is_reported);
+        RUN_TEST(test_the_mutex_wait_is_the_configured_one);
+        RUN_TEST(test_the_wait_sleeps_through_osal);
+        RUN_TEST(test_the_wait_sleeps_only_with_an_rtos);
 
-    RUN_TEST(test_a_call_that_waits_returns_once_done);
-    RUN_TEST(test_a_call_that_waits_reports_a_refused_call);
+        RUN_TEST(test_a_call_that_waits_returns_once_done);
+        RUN_TEST(test_a_call_that_waits_reports_a_refused_call);
 
-#if USES_JOBS
+#if USES_DMA
+        RUN_TEST(test_a_stuck_dma_is_set_up_again);
+        RUN_TEST(test_a_dma_error_is_reported);
+#else
+        RUN_TEST(test_each_transfer_gets_time_for_its_size);
+#endif
+#endif
+    }
+
+#if !FOREVER
+    /* What only a job does. */
     RUN_TEST(test_nothing_started_is_not_running);
     RUN_TEST(test_a_write_returns_after_its_first_page);
     RUN_TEST(test_a_call_while_a_job_runs_is_refused);
     RUN_TEST(test_process_reports_a_refused_call);
     RUN_TEST(test_a_call_that_waits_leaves_a_running_job_alone);
-#endif
-
+    RUN_TEST(test_a_call_that_waits_is_not_the_last_job);
 #if USES_DMA
-#if USES_JOBS
     RUN_TEST(test_a_dma_read_returns_at_once);
     RUN_TEST(test_a_dma_write_goes_a_page_at_a_time);
-#endif
-    RUN_TEST(test_a_stuck_dma_is_set_up_again);
-    RUN_TEST(test_a_dma_error_is_reported);
 #else
-    RUN_TEST(test_each_transfer_gets_time_for_its_size);
-#if USES_JOBS
     RUN_TEST(test_a_polling_read_goes_a_piece_at_a_time);
-#endif
 #endif
 #endif
 
@@ -2194,7 +2201,8 @@ static void chip_reset(uint16_t size_kbit)
  *
  * @param[in] which  0 to NULL_CALLS - 1: init with no handle, init with no
  *                   bus, read with no handle, read with no buffer, the same
- *                   for write, then with jobs ee24_process() with no handle.
+ *                   for write and for the _nb forms, then ee24_process() with
+ *                   no handle.
  * @return true when the call stopped at an assert instead of returning.
  */
 static bool assert_stops(int which)
@@ -2231,11 +2239,25 @@ static bool assert_stops(int which)
                 (void)ee24_write(&ee, 0U, NULL, 1U);
                 break;
 
-#if USES_JOBS
             case 6:
+                (void)ee24_read_nb(NULL, 0U, readback, 1U);
+                break;
+
+            case 7:
+                (void)ee24_read_nb(&ee, 0U, NULL, 1U);
+                break;
+
+            case 8:
+                (void)ee24_write_nb(NULL, 0U, pattern, 1U);
+                break;
+
+            case 9:
+                (void)ee24_write_nb(&ee, 0U, NULL, 1U);
+                break;
+
+            case 10:
                 (void)ee24_process(NULL);
                 break;
-#endif
 
             default:
                 /* No such call. */
@@ -2666,20 +2688,15 @@ static ee24_err_t init_chip_at(uint16_t size_kbit, uint16_t chip_address, uint8_
 
 /*****************************************************************************************************/
 /**
- * @brief Whether a job still runs on the chip. Without jobs none ever does.
+ * @brief Whether a job still runs on the chip.
  *
  * @return true while one runs.
  */
 static bool job_running(void)
 {
-#if USES_JOBS
     return (ee24_process(&ee) == EE24_ERR_BUSY);
-#else
-    return false;
-#endif
 }
 
-#if USES_JOBS
 /*****************************************************************************************************/
 /**
  * @brief What simple code writes after a _nb call: ask until the job has ended.
@@ -2698,28 +2715,51 @@ static ee24_err_t finish_job(void)
 
     return err;
 }
-#endif
 
 /*****************************************************************************************************/
 /**
- * @brief Read as a user would, with the call that waits.
+ * @brief Read, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static ee24_err_t read_all(uint32_t address, uint8_t *data, size_t len)
 {
-    return ee24_read(&ee, address, data, len);
+    ee24_err_t err = EE24_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = ee24_read_nb(&ee, address, data, len);
+        err = (err == EE24_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = ee24_read(&ee, address, data, len);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Write as a user would, with the call that waits.
+ * @brief Write, with the call that waits or as a job, as this pass goes.
  *
  * @return How it ended.
  */
 static ee24_err_t write_all(uint32_t address, const uint8_t *data, size_t len)
 {
-    return ee24_write(&ee, address, data, len);
+    ee24_err_t err = EE24_ERR_NONE;
+
+    if (through_jobs)
+    {
+        err = ee24_write_nb(&ee, address, data, len);
+        err = (err == EE24_ERR_NONE) ? finish_job() : err;
+    }
+    else
+    {
+        err = ee24_write(&ee, address, data, len);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/

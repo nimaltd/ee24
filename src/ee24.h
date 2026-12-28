@@ -43,21 +43,11 @@
    USER CODE markers is the user's and survives every update, so a check in it
    could be edited away, and one added later would never reach it. */
 
-/* The values EE24_MODE and EE24_TRANSFER can take. They start at 1 on purpose:
-   a misspelt name counts as 0 inside #if, and 0 is then refused below instead
-   of quietly meaning one of them. */
-#define EE24_MODE_BLOCKING      1
-#define EE24_MODE_NON_BLOCKING  2
+/* The values EE24_TRANSFER can take. They start at 1 on purpose: a misspelt
+   name counts as 0 inside #if, and 0 is then refused below instead of quietly
+   meaning one of them. */
 #define EE24_TRANSFER_POLLING   1
 #define EE24_TRANSFER_DMA       2
-
-/* Added after the first version, so a configuration file from before has none
-   and gets the calls that wait, as every version before had. */
-#ifndef EE24_MODE
-#define EE24_MODE               EE24_MODE_BLOCKING
-#elif (EE24_MODE != EE24_MODE_BLOCKING) && (EE24_MODE != EE24_MODE_NON_BLOCKING)
-#error "EE24_MODE must be EE24_MODE_BLOCKING or EE24_MODE_NON_BLOCKING"
-#endif
 
 #ifndef EE24_TRANSFER
 #error "EE24_TRANSFER is not defined. Add it to ee24_config.h"
@@ -166,14 +156,12 @@ typedef struct
     uint16_t          mem_size;    /**< I2C_MEMADD_SIZE_8BIT or _16BIT.                */
     uint8_t           dev_address; /**< I2C address, with the pins the chip ignores 0. */
     osal_mutex_t      mutex;       /**< Lets one thread use the chip at a time.        */
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
     uint8_t           *job_data;   /**< The piece under way, in the caller's buffer.   */
     size_t            job_left;    /**< Bytes still to go, that piece included.        */
     uint32_t          job_address; /**< Where in the chip that piece goes.             */
     uint32_t          job_start;   /**< HAL_GetTick() when it started.                 */
     ee24_err_t        job_result;  /**< How the last job ended, for ee24_process().    */
     uint8_t           job_state;   /**< What the job is doing.                         */
-#endif
 
 } ee24_priv_t;
 
@@ -214,8 +202,6 @@ ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len
  */
 ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len);
 
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
-
 /*****************************************************************************************************/
 /**
  * @brief Start reading len bytes at address, as a job. Returns at once.
@@ -233,8 +219,6 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
  * @brief Move the job one step: EE24_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
 ee24_err_t ee24_process(ee24_t *handle);
-
-#endif /* EE24_MODE == EE24_MODE_NON_BLOCKING */
 
 #ifdef __cplusplus
 }

@@ -48,7 +48,6 @@
    in the I2C address, so one transfer must not cross from one block to the next. */
 #define EE24_BLOCK_SIZE         256U
 
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
 /* What a job is doing. By polling a page goes out inside the call, so sending
    one is a step of its own only with DMA. */
 #define EE24_JOB_IDLE           0U
@@ -56,7 +55,6 @@
 #define EE24_JOB_STORE          3U  /* The chip storing a page.           */
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
 #define EE24_JOB_SEND           2U  /* DMA sending a page.                */
-#endif
 #endif
 
 /*
@@ -87,12 +85,10 @@ static uint32_t      ee24_size_bytes(uint16_t size_kbit);
 static uint8_t       ee24_page_size(uint16_t size_kbit);
 static uint16_t      ee24_read_size(uint16_t size_kbit);
 static uint8_t       ee24_block_bits(uint16_t size_kbit);
-#if (EE24_MODE == EE24_MODE_BLOCKING)
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
 static ee24_err_t    ee24_until_moved(ee24_t *handle, uint32_t len);
 #endif
 static ee24_err_t    ee24_until_stored(ee24_t *handle, uint32_t address);
-#else
 static ee24_err_t    ee24_job_send(ee24_t *handle);
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
 static ee24_err_t    ee24_job_receive(ee24_t *handle);
@@ -103,8 +99,6 @@ static ee24_err_t    ee24_job_read(ee24_t *handle);
 static ee24_err_t    ee24_job_stored(ee24_t *handle);
 static bool          ee24_job_advance(ee24_t *handle, uint32_t step);
 static void          ee24_job_end(ee24_t *handle, ee24_err_t err);
-static ee24_err_t    ee24_wait_started(ee24_t *handle, ee24_err_t err);
-#endif
 static ee24_err_t    ee24_check(const ee24_t *handle, uint32_t address, size_t len);
 static ee24_err_t    ee24_lock(ee24_t *handle);
 static ee24_err_t    ee24_send(ee24_t *handle, uint32_t address, uint8_t *data, uint32_t len);
@@ -158,12 +152,10 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
            handle whose setup failed half way is never used. */
         handle->info.size = 0U;
 
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
         /* No job runs on a new handle. Left as it was, a handle full of
            rubbish would refuse every call as busy. */
         handle->priv.job_state  = EE24_JOB_IDLE;
         handle->priv.job_result = EE24_ERR_NONE;
-#endif
 
         /* A size that is not a 24xx part is refused here, before anything is
            sent to the bus. */
@@ -231,8 +223,6 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
 
     return err;
 }
-
-#if (EE24_MODE == EE24_MODE_BLOCKING)
 
 /*****************************************************************************************************/
 /**
@@ -362,87 +352,6 @@ ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, siz
             }
 
             ee24_write_protect(handle, GPIO_PIN_SET);
-            osal_mutex_unlock(&handle->priv.mutex);
-        }
-    }
-
-    return err;
-}
-
-#else
-
-/*****************************************************************************************************/
-/**
- * @brief Read len bytes starting at address, and return once they are in. Not from an interrupt.
- *
- * ee24_read_nb(), then ee24_process() until the job has ended, in one call,
- * for code with nothing else to do meanwhile.
- *
- * @param[in,out] handle   Handle from ee24_init().
- * @param[in]     address  First byte to read.
- * @param[out]    data     Where the bytes go. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to read, up to the end of the chip.
- * @return EE24_ERR_NONE once every byte is in, or the EE24_ERR_ value that says what went wrong.
- */
-ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len)
-{
-    ee24_err_t err = EE24_ERR_NONE;
-
-    assert_param(handle != NULL);
-    assert_param(data != NULL);
-
-    err = ee24_check(handle, address, len);
-
-    if ((err == EE24_ERR_NONE) && (len > 0U))
-    {
-        /* Held until the result is read. Given back when the job ends, another
-           thread could start its own job in between, and this call would
-           then move that one on and report how it went. */
-        err = ee24_lock(handle);
-
-        if (err == EE24_ERR_NONE)
-        {
-            err = ee24_wait_started(handle, ee24_read_nb(handle, address, data, len));
-            osal_mutex_unlock(&handle->priv.mutex);
-        }
-    }
-
-    return err;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Write len bytes starting at address, and return once stored. Not from an interrupt.
- *
- * ee24_write_nb(), then ee24_process() until the job has ended, in one call,
- * for code with nothing else to do meanwhile.
- *
- * @param[in,out] handle   Handle from ee24_init().
- * @param[in]     address  First byte to write.
- * @param[in]     data     The bytes to write. With DMA, in memory the DMA can reach.
- * @param[in]     len      Bytes to write, up to the end of the chip.
- * @return EE24_ERR_NONE once every page is stored, or the EE24_ERR_ value that
- *         says what went wrong. After an error, the pages before the failing one are written.
- */
-ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len)
-{
-    ee24_err_t err = EE24_ERR_NONE;
-
-    assert_param(handle != NULL);
-    assert_param(data != NULL);
-
-    err = ee24_check(handle, address, len);
-
-    if ((err == EE24_ERR_NONE) && (len > 0U))
-    {
-        /* Held until the result is read. Given back when the job ends, another
-           thread could start its own job in between, and this call would
-           then move that one on and report how it went. */
-        err = ee24_lock(handle);
-
-        if (err == EE24_ERR_NONE)
-        {
-            err = ee24_wait_started(handle, ee24_write_nb(handle, address, data, len));
             osal_mutex_unlock(&handle->priv.mutex);
         }
     }
@@ -624,17 +533,25 @@ ee24_err_t ee24_process(ee24_t *handle)
         /* Nothing runs. */
     }
 
-    /* Ended, well or not: the chip and the mutex are given back, and how it
-       ended is kept for the next question. */
-    if ((err != EE24_ERR_BUSY) && (handle->priv.job_state != EE24_JOB_IDLE))
+    if (err == EE24_ERR_BUSY)
     {
+        /* Still running. */
+    }
+    else if (handle->priv.job_state != EE24_JOB_IDLE)
+    {
+        /* Ended, well or not: the chip and the mutex are given back, and how it
+           ended is kept for the next question. Not read back from there: once
+           the mutex is free, another thread's job may have put its own in. */
         ee24_job_end(handle, err);
     }
+    else
+    {
+        /* Nothing ran: say how the last job ended. */
+        err = handle->priv.job_result;
+    }
 
-    return (err == EE24_ERR_BUSY) ? EE24_ERR_BUSY : handle->priv.job_result;
+    return err;
 }
-
-#endif /* EE24_MODE == EE24_MODE_BLOCKING */
 
 /*
  * ****************************************************************************************************
@@ -770,8 +687,6 @@ static uint8_t ee24_block_bits(uint16_t size_kbit)
     return bits;
 }
 
-#if (EE24_MODE == EE24_MODE_BLOCKING)
-
 #if (EE24_TRANSFER == EE24_TRANSFER_DMA)
 
 /*****************************************************************************************************/
@@ -821,8 +736,6 @@ static ee24_err_t ee24_until_stored(ee24_t *handle, uint32_t address)
 
     return err;
 }
-
-#else
 
 /*****************************************************************************************************/
 /**
@@ -1010,52 +923,6 @@ static void ee24_job_end(ee24_t *handle, ee24_err_t err)
 
 /*****************************************************************************************************/
 /**
- * @brief Wait for the job a call has just started, or pass on why it did not start.
- *
- * @param[in,out] handle  Handle from ee24_init().
- * @param[in]     err     What the call that starts the job returned.
- * @return How the job ended, or err when none started.
- */
-static ee24_err_t ee24_wait_started(ee24_t *handle, ee24_err_t err)
-{
-    ee24_err_t result = err;
-
-    /* Only a call that started a job has one to wait for. One refused because
-       a job was already running started nothing, and waiting would finish that
-       job and report how it ended, as if it were this one. */
-    if (result == EE24_ERR_NONE)
-    {
-        result = ee24_process(handle);
-
-        while (result == EE24_ERR_BUSY)
-        {
-#if (EE24_TRANSFER == EE24_TRANSFER_POLLING)
-            /* A read by polling moves a piece with every step and waits for
-               nothing, so a pause would only slow it down. A yield gives the
-               threads of the same priority a turn between pieces instead. */
-            if (handle->priv.job_state == EE24_JOB_READ)
-            {
-                osal_yield();
-            }
-            else
-#endif
-            {
-                /* The chip or the DMA has the job. With an RTOS a tick's
-                   sleep, so every other thread runs, and without one none. */
-                osal_pause();
-            }
-
-            result = ee24_process(handle);
-        }
-    }
-
-    return result;
-}
-
-#endif /* EE24_MODE == EE24_MODE_BLOCKING */
-
-/*****************************************************************************************************/
-/**
  * @brief Check a handle and a range before anything is sent.
  *
  * @param[in] handle   Handle of the chip.
@@ -1073,13 +940,11 @@ static ee24_err_t ee24_check(const ee24_t *handle, uint32_t address, size_t len)
            bug, left to assert_param. */
         err = EE24_ERR_INVALID;
     }
-#if (EE24_MODE == EE24_MODE_NON_BLOCKING)
     else if (handle->priv.job_state != EE24_JOB_IDLE)
     {
         /* One job at a time. ee24_process() says when the last has ended. */
         err = EE24_ERR_BUSY;
     }
-#endif
     else if ((address > handle->info.size) || (len > (size_t)(handle->info.size - address)))
     {
         /* Past the end of the chip. Written as a subtraction, because address

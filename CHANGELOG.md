@@ -35,15 +35,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   again, every millisecond with an RTOS and at once without one, and carries
   on as soon as the chip has stored the page, which is how the datasheets say
   to do it. Writes are usually about twice as fast.
-- **Blocking or non-blocking, chosen with `EE24_MODE` in `ee24_config.h`.**
-  `ee24_read()` and `ee24_write()` return once done, as in version 3, and
-  that is the default: the smallest code, and a 24 byte handle with no job in
-  it. With `EE24_MODE_NON_BLOCKING`, `ee24_read_nb()` and `ee24_write_nb()`
-  start a read or a write as a job and return at once, by polling as well as
-  by DMA, and `ee24_process()` moves it on: `EE24_ERR_BUSY` while it runs,
-  then how it ended. By polling a job reads at most
-  `EE24_POLL_CHUNK` bytes per call, 32 as shipped, as long as writing a page
-  takes.
+- **Calls that wait and calls that do not, always both there.**
+  `ee24_read()` and `ee24_write()` return once done, as in version 3.
+  `ee24_read_nb()` and `ee24_write_nb()` start a read or a write as a job and
+  return at once, by polling as well as by DMA, and `ee24_process()` moves it
+  on: `EE24_ERR_BUSY` while it runs, then how it ended. By polling a job reads
+  at most `EE24_POLL_CHUNK` bytes per call, 32 as shipped, as long as writing a
+  page takes. An `EE24_MODE` line in a configuration file from before does
+  nothing now, and can go.
 - **No timeout argument.** The times are set once in `ee24_config.h`, for each
   step: `EE24_TIMEOUT_MUTEX_MS` for the mutex, `EE24_TIMEOUT_TRANSFER_MS` for
   every 256 bytes a transfer carries, so a long read gets time for its size,
@@ -76,9 +75,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - DMA, set with `EE24_TRANSFER` in `ee24_config.h`. A DMA transfer that takes longer than its time ends the job
   with `EE24_ERR_TIMEOUT`, and the I2C is set up again so the next call can
   use it.
-- `EE24_MODE`, and with `EE24_MODE_NON_BLOCKING` `ee24_read_nb()`,
-  `ee24_write_nb()` and `ee24_process()`, to run a read or a write as a job
-  from a state machine.
+- `ee24_read_nb()`, `ee24_write_nb()` and `ee24_process()`, to run a read or a
+  write as a job from a state machine.
 - Error values that say what went wrong: `EE24_ERR_INVALID`, `EE24_ERR_RANGE`,
   `EE24_ERR_I2C`, `EE24_ERR_TIMEOUT`, `EE24_ERR_MUTEX` and `EE24_ERR_BUSY`.
 - An address for each way the A0, A1 and A2 pins can be wired, from
@@ -124,10 +122,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A transfer the HAL refused because the bus was busy is `EE24_ERR_I2C`. It
   could be reported as `EE24_ERR_TIMEOUT`, from an error the transfer before
   had left in the HAL.
-- With `EE24_MODE_NON_BLOCKING`, `ee24_read()` and `ee24_write()` keep the
-  mutex until they have their result. They gave it back when the job ended, and
-  another thread using the chip right then could hide a failed write, or have
-  its own job moved on by the wrong thread and the mutex never given back.
+- `ee24_read()` and `ee24_write()` keep the mutex until they have their result,
+  and `ee24_process()` tells how its own job ended. The mutex was given back
+  first, and another thread using the chip right then could hide a failed write,
+  or have its own job moved on by the wrong thread and the mutex never given back.
 - `ee24_init()` waits for a chip that still stores a page. After an MCU reset in
   the middle of a write it could report `EE24_ERR_I2C`, as if none were there.
 

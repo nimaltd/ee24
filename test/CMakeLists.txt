@@ -60,7 +60,8 @@ set(EE24_TIMES
     EE24_TIMEOUT_TRANSFER_MS=35U
     EE24_TIMEOUT_PAGE_MS=15U)
 
-# With ee24_config.h exactly as it ships: the calls that wait, by polling.
+# With ee24_config.h exactly as it ships: by polling. Every build runs its tests
+# twice, with the calls that wait and as jobs.
 add_executable(test_ee24 test_ee24.c)
 target_link_libraries(test_ee24 PRIVATE ee24 unity)
 target_include_directories(test_ee24 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stub)
@@ -70,35 +71,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_ee24 PRIVATE ${EE24_WARNINGS})
 endif()
 
-add_test(NAME ee24_blocking COMMAND test_ee24)
+add_test(NAME ee24_polling COMMAND test_ee24)
 
-# The calls that wait, by DMA.
 ee24_suite(dma
     EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_BLOCKING
     EE24_TRANSFER=EE24_TRANSFER_DMA
     ${EE24_TIMES})
 
-# Jobs, by polling and by DMA.
-ee24_suite(nb
+# By polling, with jobs that read 32 KB in one call, the most EE24_POLL_CHUNK
+# allows. With the shipped 32 bytes every piece gets one share of the transfer
+# time, so this is the build where a piece of a job gets time for its size.
+ee24_suite(big_chunk
     EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
-    EE24_TRANSFER=EE24_TRANSFER_POLLING
-    EE24_POLL_CHUNK=32U
-    ${EE24_TIMES})
-
-ee24_suite(nb_dma
-    EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
-    EE24_TRANSFER=EE24_TRANSFER_DMA
-    ${EE24_TIMES})
-
-# Jobs by polling, reading 32 KB in one call, the most EE24_POLL_CHUNK allows.
-# With the shipped 32 bytes every piece gets one share of the transfer time, so
-# this is the build where a piece of a job gets time for its size by polling.
-ee24_suite(nb_big_chunk
-    EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
     EE24_TRANSFER=EE24_TRANSFER_POLLING
     EE24_POLL_CHUNK=32768U
     ${EE24_TIMES})
@@ -106,39 +90,21 @@ ee24_suite(nb_big_chunk
 # HAL_MAX_DELAY for the transfer and the page times, which waits for ever as it
 # does in the HAL. Only the tests about that run in this build: every other
 # one expects the times ee24_config.h ships, and a chip that never finishes
-# would never let it go. Jobs by polling, where the time reaches the HAL and a
-# test can move the tick on in the middle of a job.
-ee24_suite(nb_forever
+# would never let it go. By polling, where the time reaches the HAL.
+ee24_suite(forever
     EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
     EE24_TRANSFER=EE24_TRANSFER_POLLING
     EE24_POLL_CHUNK=32768U
     EE24_TIMEOUT_MUTEX_MS=HAL_MAX_DELAY
     EE24_TIMEOUT_TRANSFER_MS=HAL_MAX_DELAY
     EE24_TIMEOUT_PAGE_MS=HAL_MAX_DELAY)
 
-# No RTOS, for each mode and each transfer.
+# No RTOS, for each transfer.
 ee24_suite(bare
     OSAL_RTOS=OSAL_RTOS_NONE)
 
 ee24_suite(bare_dma
     OSAL_RTOS=OSAL_RTOS_NONE
     EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_BLOCKING
-    EE24_TRANSFER=EE24_TRANSFER_DMA
-    ${EE24_TIMES})
-
-ee24_suite(bare_nb
-    OSAL_RTOS=OSAL_RTOS_NONE
-    EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
-    EE24_TRANSFER=EE24_TRANSFER_POLLING
-    EE24_POLL_CHUNK=32U
-    ${EE24_TIMES})
-
-ee24_suite(bare_nb_dma
-    OSAL_RTOS=OSAL_RTOS_NONE
-    EE24_CONFIG_H
-    EE24_MODE=EE24_MODE_NON_BLOCKING
     EE24_TRANSFER=EE24_TRANSFER_DMA
     ${EE24_TIMES})

@@ -16,11 +16,11 @@ Read or write any number of bytes at any address, and the library deals with the
   chips and the 64 KB HAL limit are all handled for you
 - Every size from 24C01 to 24C512, chosen per chip, so two different chips can
   share one project
-- Blocking or non-blocking, one setting. Blocking, `ee24_read()` and
-  `ee24_write()` return once done, and the handle carries no job. Non-blocking,
-  `ee24_read_nb()` and `ee24_write_nb()` return at once and go on a piece at a
-  time while your code does something else, and `ee24_process()` moves them on
-- Polling or DMA, a second setting
+- Calls that wait and calls that do not, always both there. `ee24_read()` and
+  `ee24_write()` return once done. `ee24_read_nb()` and `ee24_write_nb()` return
+  at once and go on a piece at a time while your code does something else, and
+  `ee24_process()` moves them on
+- Polling or DMA, one setting
 - Writes wait only as long as the chip needs, by asking it, instead of a fixed
   10 ms a page
 - Timeouts set once, in `ee24_config.h`, for each step: a transfer gets time
@@ -133,21 +133,6 @@ The target is INTERFACE, the same kind `libnima` writes: the sources compile as 
 
 ee24's settings are in `ee24_config.h`, between its `USER CODE` lines.
 
-### Blocking or non-blocking
-
-```c
-#define EE24_MODE                       EE24_MODE_BLOCKING
-```
-
-| Value | What you call |
-|---|---|
-| `EE24_MODE_BLOCKING` | `ee24_read()` and `ee24_write()`, which return once done. The default |
-| `EE24_MODE_NON_BLOCKING` | `ee24_read_nb()` and `ee24_write_nb()`, which start a job and return at once, then `ee24_process()`, as [below](#jobs-ee24_mode_non_blocking). `ee24_read()` and `ee24_write()` are there too |
-
-Pick blocking unless your code has something else to do while the chip works. Writing 1 KB to a 24C256 is 32 pages of up to 5 ms each, so `ee24_write()` returns after about 100 ms. With an RTOS your other threads run meanwhile, and blocking is all you need. Without one, a main loop that must keep running wants `ee24_write_nb()`, which returns in under a millisecond.
-
-Blocking is also smaller and faster. Only the code for the mode you pick is compiled in, and the handle carries no job: on a 32 bit MCU with FreeRTOS or no RTOS, `ee24_t` is 24 bytes blocking and 48 non-blocking. A blocking read goes in as few transfers as the chip allows, 32 KB at a time, where a job by polling reads `EE24_POLL_CHUNK` bytes per call.
-
 ### Polling or DMA
 
 ```c
@@ -159,7 +144,7 @@ Blocking is also smaller and faster. Only the code for the mode you pick is comp
 | `EE24_TRANSFER_POLLING` | Moves its data with the CPU. The default |
 | `EE24_TRANSFER_DMA` | Moves its data by DMA, and the CPU is free for a job or, with an RTOS, for other threads |
 
-Either mode works with either transfer. The question "has the chip stored the page yet?" always goes by polling: it is one byte, less time than a DMA takes to start. Only the code for the setting you pick is compiled in. Setting up DMA in CubeMX is described [below](#dma).
+Every call works with either. The question "has the chip stored the page yet?" always goes by polling: it is one byte, less time than a DMA takes to start. Only the code for the setting you pick is compiled in. Setting up DMA in CubeMX is described [below](#dma).
 
 ### How much a job reads in one call, by polling
 
@@ -167,16 +152,16 @@ Either mode works with either transfer. The question "has the chip stored the pa
 #define EE24_POLL_CHUNK                 32U
 ```
 
-Only for `EE24_MODE_NON_BLOCKING` by polling. The CPU moves every byte, so a long read would keep your code waiting for all of it: 32 KB is about 750 ms at 400 kHz, and 3 s at 100 kHz. So `ee24_read_nb()` reads the first piece of at most `EE24_POLL_CHUNK` bytes, and each `ee24_process()` the next.
+Only for `ee24_read_nb()` by polling. The CPU moves every byte, so a long read would keep your code waiting for all of it: 32 KB is about 750 ms at 400 kHz, and 3 s at 100 kHz. So `ee24_read_nb()` reads the first piece of at most `EE24_POLL_CHUNK` bytes, and each `ee24_process()` the next.
 
 The datasheets put no limit on a read: a chip sends byte after byte for as long as it is asked, to the end of its memory. The 32 shipped is the biggest page, so a read piece takes as long as writing a page does, and no `_nb` call keeps your code longer than that:
 
-| `EE24_POLL_CHUNK` | One call at 400 kHz | At 100 kHz | 1 KB in all, with `ee24_read()` |
+| `EE24_POLL_CHUNK` | One call at 400 kHz | At 100 kHz | 1 KB in all, at 400 kHz |
 |---|---|---|---|
 | 32, shipped | 0.8 ms | 3.3 ms | 26 ms |
 | 256 | 5.9 ms | 23 ms | 23 ms |
 
-Bigger pieces are faster in all, since each piece sends the address again, 3 or 4 bytes, but keep each call longer. Any value from 1 to 32768 works. A read no longer than one piece is done when `ee24_read_nb()` returns. Blocking, or with DMA, the setting is not used.
+Bigger pieces are faster in all, since each piece sends the address again, 3 or 4 bytes, but keep each call longer. Any value from 1 to 32768 works. A read no longer than one piece is done when `ee24_read_nb()` returns. `ee24_read()` and DMA do not use the setting.
 
 ### Timeouts
 
@@ -240,7 +225,7 @@ int main(void)
 
 `256` says the chip is a 24C256. The last two arguments are the write protect pin, `NULL` and `0` when it is not wired to the MCU.
 
-`ee24_read()` and `ee24_write()` return once done, and say how it went: `EE24_ERR_NONE` when it worked, which is 0. So check for it by name: `if (ee24_write(...))` would mean "if it failed". The same code works in both modes, by polling and with DMA. To get on with other work while the chip writes, set `EE24_MODE_NON_BLOCKING` and use the `_nb` calls, as [below](#jobs-ee24_mode_non_blocking).
+`ee24_read()` and `ee24_write()` return once done, and say how it went: `EE24_ERR_NONE` when it worked, which is 0. So check for it by name: `if (ee24_write(...))` would mean "if it failed". The same code works by polling and with DMA. To get on with other work while the chip writes, use the `_nb` calls, as [below](#jobs-the-_nb-calls).
 
 ### Keeping settings in it
 
@@ -275,9 +260,11 @@ void settings_save(void)
 
 An EEPROM cell survives around a million writes. That is a lot for a setting a person changes, and not much for something written every second, so save when a value changes, not on a timer.
 
-### Jobs: EE24_MODE_NON_BLOCKING
+### Jobs: the _nb calls
 
-`ee24_write()` returns once the chip has stored the last page. Each page takes the chip up to 5 ms, so 1 KB on a 24C256, 32 pages, keeps the call about 100 ms. With an RTOS your other threads run meanwhile. Without one your code does nothing else for those 100 ms, and that is what `EE24_MODE_NON_BLOCKING` and its `_nb` calls are for.
+`ee24_write()` returns once the chip has stored the last page. Each page takes the chip up to 5 ms, so 1 KB on a 24C256, 32 pages, keeps the call about 100 ms. With an RTOS your other threads run meanwhile, and the calls that wait are all you need. Without one your code does nothing else for those 100 ms, and that is what the `_nb` calls are for.
+
+Both kinds are always there, and you can use both in one project. The linker drops the ones you never call, so those cost about 100 bytes of flash in all. `ee24_t` holds the place of a job either way: on a 32 bit MCU it is 44 bytes, and 48 with FreeRTOS. A read that waits is a little faster, in as few transfers as the chip allows, where a job by polling reads `EE24_POLL_CHUNK` bytes per call.
 
 `ee24_read_nb()` and `ee24_write_nb()` start a job: the call does the first piece and returns at once, under a millisecond at 400 kHz. A write sends a page, and the chip stores it by itself, so the CPU is yours meanwhile. A read by polling moves one piece of `EE24_POLL_CHUNK` bytes per call; with DMA it moves by itself. Then:
 
@@ -355,7 +342,7 @@ On an F7 or H7 with the data cache on, the DMA and the CPU can see different cop
 
 ### With an RTOS
 
-Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. Blocking, that is every call: two threads that read and write the same chip simply take turns. While a job waits for the chip or the DMA, `ee24_read()` and `ee24_write()` sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
+Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. So two threads that call `ee24_read()` and `ee24_write()` on the same chip simply take turns. While they wait for the chip or the DMA, those two sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
 
 Start the RTOS first. With one set, call every ee24 function from a thread, `ee24_init()` included, and never from `main()` before the kernel starts: the mutex and the sleeps need a running RTOS. So settings are loaded at the top of your first thread:
 
@@ -372,7 +359,7 @@ void StartDefaultTask(void *argument)
 }
 ```
 
-With `EE24_MODE_NON_BLOCKING`, a job holds the mutex from the call that starts it until `ee24_process()` sees it end, so call that from the thread that started it. A call from another thread while a job runs gets `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. Keep the `_nb` calls of one chip, with their `ee24_process()`, to one thread, and let no other thread use that chip: `ee24_process()` reports the chip's last job, whoever started it. The calls that wait, without `_nb`, are safe from any number of threads. A loop of your own around `ee24_process()` should sleep between its questions, `osDelay(1)` for one, rather than spin.
+A job holds the mutex from the `_nb` call that starts it until `ee24_process()` sees it end, so call that from the thread that started it, and keep the `_nb` calls of one chip to that one thread: `ee24_process()` reports the chip's last job, whoever started it. Other threads can still use the calls that wait. While a job runs those return `EE24_ERR_BUSY` at once, rather than waiting, so that thread can try again later. The other way round, a `_nb` call made while another thread is inside `ee24_read()` or `ee24_write()` waits for it to finish. A loop of your own around `ee24_process()` should sleep between its questions, `osDelay(1)` for one, rather than spin.
 
 The mutex is per chip, not per bus. Two chips on one bus used from two threads at once would collide on the bus. Usually the HAL refuses the second transfer, which comes back as `EE24_ERR_I2C`, but that is luck rather than safety. Use both chips from one thread, or guard the bus with a mutex of your own.
 
@@ -390,7 +377,7 @@ Nothing. By polling each call waits on the bus for its piece, `ee24_process()` a
 | `ee24_err_t ee24_read(ee24_t *handle, uint32_t address, uint8_t *data, size_t len)` | Read `len` bytes from `address`, and return once they are in |
 | `ee24_err_t ee24_write(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len)` | Write `len` bytes to `address`, and return once the chip has stored them |
 
-With `EE24_MODE_NON_BLOCKING`, four more:
+The same as jobs, for code that does not wait:
 
 | Function | What it does |
 |---|---|
@@ -424,7 +411,7 @@ One command does everything:
 python test/run_tests.py
 ```
 
-It configures, builds and runs the suite, then tells you plainly whether it passed. The suite is built ten times: for each `EE24_MODE` and each `EE24_TRANSFER`, with an RTOS and without one, where nothing may sleep, then with jobs reading 32 KB a call by polling, then with every time `HAL_MAX_DELAY`. A test of what only a job does runs only in the non-blocking builds. osal is replaced by a fake the tests control, so a mutex held by another thread, or refused by the RTOS, is tested with no RTOS at all. The RTOS side itself is osal's, and osal's own tests cover it. Add `--clean` to start from an empty build folder.
+It configures, builds and runs the suite, then tells you plainly whether it passed. The suite is built six times: for each `EE24_TRANSFER`, with an RTOS and without one, where nothing may sleep, then with jobs reading 32 KB a call by polling, then with every time `HAL_MAX_DELAY`. Each build runs its tests twice, with the calls that wait and as jobs, and then those of what only a job does. osal is replaced by a fake the tests control, so a mutex held by another thread, or refused by the RTOS, is tested with no RTOS at all. The RTOS side itself is osal's, and osal's own tests cover it. Add `--clean` to start from an empty build folder.
 
 If you prefer doing it by hand:
 
@@ -459,7 +446,7 @@ if (ee24_read(&ee24, 0, data, 16) == EE24_ERR_NONE)     /* is now */
 if (ee24_read(&ee24, 0, data, 16))                      /* compiles, and means "if it failed" */
 ```
 
-`ee24_read()` and `ee24_write()` still return once done, as before. The `_nb` calls are new, for code that has other work to do meanwhile: set `EE24_MODE_NON_BLOCKING` for them.
+`ee24_read()` and `ee24_write()` still return once done, as before. The `_nb` calls are new, for code that has other work to do meanwhile.
 
 With an RTOS, ee24 is now called from a thread only, as [above](#with-an-rtos).
 
