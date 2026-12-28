@@ -104,7 +104,7 @@ Run the same command again. The code is replaced, and your settings in `ee24_con
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/ee24 --ref b2f2270
+libnima nimaltd/ee24 --ref 0c57ba5
 ```
 
 ### Or copy the files in by hand
