@@ -127,7 +127,7 @@ typedef enum
     EE24_ERR_RANGE   = 2, /**< The address and length run past the end of the chip.  */
     EE24_ERR_I2C     = 3, /**< The chip did not answer, or the I2C transfer failed.  */
     EE24_ERR_TIMEOUT = 4, /**< Not finished in the time ee24_config.h allows.        */
-    EE24_ERR_MUTEX   = 5, /**< The RTOS could not create or take the mutex.          */
+    EE24_ERR_MUTEX   = 5, /**< The RTOS could not create the mutex, or take it.      */
     EE24_ERR_BUSY    = 6, /**< A job still runs: ask ee24_process() again.           */
 
 } ee24_err_t;
@@ -156,6 +156,9 @@ typedef struct
     uint16_t          mem_size;    /**< I2C_MEMADD_SIZE_8BIT or _16BIT.                */
     uint8_t           dev_address; /**< I2C address, with the pins the chip ignores 0. */
     osal_mutex_t      mutex;       /**< Lets one thread use the chip at a time.        */
+#if (EE24_TRANSFER == EE24_TRANSFER_DMA)
+    osal_sem_t        moved;       /**< Given by ee24_irq() when the DMA is done.      */
+#endif
     uint8_t           *job_data;   /**< The piece under way, in the caller's buffer.   */
     size_t            job_left;    /**< Bytes still to go, that piece included.        */
     uint32_t          job_address; /**< Where in the chip that piece goes.             */
@@ -219,6 +222,12 @@ ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, 
  * @brief Move the job one step: EE24_ERR_BUSY while it runs, then how it ended. Returns at once.
  */
 ee24_err_t ee24_process(ee24_t *handle);
+
+/*****************************************************************************************************/
+/**
+ * @brief Wake the thread that waits for the DMA. From the HAL's I2C callbacks.
+ */
+void ee24_irq(ee24_t *handle);
 
 #ifdef __cplusplus
 }

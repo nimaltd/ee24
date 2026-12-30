@@ -335,6 +335,35 @@ For DMA, set up CubeMX like this:
 1. In the I2C's **DMA Settings**, add a stream for `I2Cx_RX` and one for `I2Cx_TX`, both Normal mode, byte wide
 2. In **NVIC Settings**, enable the I2C event interrupt and the I2C error interrupt. CubeMX enables the DMA stream interrupts for you
 3. Set `EE24_TRANSFER` to `EE24_TRANSFER_DMA` in `ee24_config.h`
+4. With an RTOS, tell ee24 from the HAL's callbacks that a transfer has ended:
+
+```c
+void HAL_I2C_MemTxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c == &hi2c1)
+    {
+        ee24_irq(&eeprom);
+    }
+}
+
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c == &hi2c1)
+    {
+        ee24_irq(&eeprom);
+    }
+}
+
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c == &hi2c1)
+    {
+        ee24_irq(&eeprom);
+    }
+}
+```
+
+`ee24_irq()` wakes the thread that waits in `ee24_read()` at once. Without it everything works, but the thread finds out at the next tick of the RTOS: 16 bytes take half a millisecond on the wire at 400 kHz, and the read returns after a whole one. A write is as fast either way, since the chip's own time to store each page is what it waits for. With several chips on one I2C, call it for each: an extra call does no harm. With FreeRTOS, keep the I2C and DMA interrupts at priority 5 or a greater number, as CubeMX sets them, since `ee24_irq()` calls the RTOS. Bare metal, and for the `_nb` calls, it is not needed.
 
 A DMA transfer that takes longer than its time, with the bus held low or an interrupt missing, cannot be stopped part way through the HAL. So ee24 sets the I2C up again with `HAL_I2C_DeInit()` and `HAL_I2C_Init()`, which runs CubeMX's `HAL_I2C_MspInit()` and its DMA setup, and the job ends with `EE24_ERR_TIMEOUT`. The next call can then use the I2C.
 
@@ -342,7 +371,7 @@ On an F7 or H7 with the data cache on, the DMA and the CPU can see different cop
 
 ### With an RTOS
 
-Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. So two threads that call `ee24_read()` and `ee24_write()` on the same chip simply take turns. While they wait for the chip or the DMA, those two sleep a tick at a time through `osal_pause()`, and your other threads run. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
+Set `OSAL_RTOS` in your `osal_config.h` and each chip gets its own mutex, created by `ee24_init()`. A call that finds another thread using the chip waits for it, up to `EE24_TIMEOUT_MUTEX_MS`. So two threads that call `ee24_read()` and `ee24_write()` on the same chip simply take turns. While they wait for the chip, those two sleep a tick at a time through `osal_pause()`, and your other threads run. While the DMA works they sleep until [`ee24_irq()`](#dma) wakes them, or a tick at a time without it. Between the pieces of a read by polling they only yield, through `osal_yield()`: the threads of the same priority get a turn, and the read is not slowed.
 
 Start the RTOS first. With one set, call every ee24 function from a thread, `ee24_init()` included, and never from `main()` before the kernel starts: the mutex and the sleeps need a running RTOS. So settings are loaded at the top of your first thread:
 
@@ -384,6 +413,7 @@ The same as jobs, for code that does not wait:
 | `ee24_err_t ee24_read_nb(ee24_t *handle, uint32_t address, uint8_t *data, size_t len)` | Start reading `len` bytes from `address`, as a job, and return at once |
 | `ee24_err_t ee24_write_nb(ee24_t *handle, uint32_t address, const uint8_t *data, size_t len)` | Start writing `len` bytes to `address`, as a job, and return at once |
 | `ee24_err_t ee24_process(ee24_t *handle)` | Move the job one step, and return at once: `EE24_ERR_BUSY` while it runs, then how it ended |
+| `void ee24_irq(ee24_t *handle)` | Wake the thread that waits for the DMA. From the HAL's [I2C callbacks](#dma), and only useful with DMA and an RTOS |
 
 | Error | Means |
 |---|---|
@@ -392,7 +422,7 @@ The same as jobs, for code that does not wait:
 | `EE24_ERR_RANGE` | `address + len` runs past the end of the chip. Nothing was sent |
 | `EE24_ERR_I2C` | The chip did not answer, or the transfer failed. Check the wiring, the address and the pull ups. With DMA, also a DMA error |
 | `EE24_ERR_TIMEOUT` | A step took longer than `ee24_config.h` allows, or another thread kept the chip too long |
-| `EE24_ERR_MUTEX` | The RTOS could not create the mutex, usually a heap that is too small, or refused it, as from an interrupt |
+| `EE24_ERR_MUTEX` | The RTOS could not create the mutex, or the semaphore DMA needs, usually a heap that is too small, or refused it, as from an interrupt |
 | `EE24_ERR_BUSY` | A job is still running, so this call was refused. Nothing was sent |
 
 When `ee24_init()` fails, the handle is refused by every read and write until a later `ee24_init()` succeeds. After an error part way through a write, the pages before the failing one are written.

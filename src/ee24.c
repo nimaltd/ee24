@@ -215,6 +215,15 @@ ee24_err_t ee24_init(ee24_t *handle, I2C_HandleTypeDef *hi2c, uint8_t dev_addres
             break;
         }
 
+#if (EE24_TRANSFER == EE24_TRANSFER_DMA)
+        /* What a thread sleeps on while the DMA moves its data. */
+        if (osal_sem_create(&handle->priv.moved) != OSAL_ERR_NONE)
+        {
+            err = EE24_ERR_MUTEX;
+            break;
+        }
+#endif
+
         /* Only now may a read or a write use it. */
         handle->info.size = size;
         err               = EE24_ERR_NONE;
@@ -553,6 +562,23 @@ ee24_err_t ee24_process(ee24_t *handle)
     return err;
 }
 
+/*****************************************************************************************************/
+/**
+ * @brief Wake the thread that waits for the DMA. From the HAL's I2C callbacks.
+ *
+ * @param[in,out] handle  Handle of the chip. An extra call does no harm.
+ */
+void ee24_irq(ee24_t *handle)
+{
+    assert_param(handle != NULL);
+
+#if (EE24_TRANSFER == EE24_TRANSFER_DMA)
+    osal_sem_give(&handle->priv.moved);
+#else
+    (void)handle;
+#endif
+}
+
 /*
  * ****************************************************************************************************
  * Private function implementations
@@ -705,7 +731,12 @@ static ee24_err_t ee24_until_moved(ee24_t *handle, uint32_t len)
     /* Asked after a sleep, not before: the transfer has only just started. */
     while (err == EE24_ERR_BUSY)
     {
-        osal_pause();
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+        /* Until ee24_irq(), or a tick at most, so it goes on without that call
+           too. The HAL is asked either way: another device on this I2C may
+           have woken it. */
+        (void)osal_sem_take(&handle->priv.moved, 1U);
+#endif
         err = ee24_moved(handle, start, len);
     }
 

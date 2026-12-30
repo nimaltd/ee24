@@ -174,6 +174,13 @@ static int                sleeps             = 0;
 static uint32_t           last_sleep_ms      = 0U;
 static int                yields             = 0;
 
+/* The semaphore, and whether the HAL's callbacks call ee24_irq(), as the README
+   shows. Without it a wait for the DMA lasts its whole tick. */
+static const osal_sem_t   *sem_created_at    = NULL;
+static bool               sem_create_fails   = false;
+static bool               sem_given          = false;
+static bool               irq_wired          = true;
+
 /*
  * ****************************************************************************************************
  * Private function prototypes
@@ -663,6 +670,83 @@ void osal_mutex_unlock(osal_mutex_t *mutex)
 
 /*****************************************************************************************************/
 /**
+ * @brief Create a semaphore, empty, unless the test says it cannot be made.
+ */
+osal_err_t osal_sem_create(osal_sem_t *sem)
+{
+    osal_err_t err = OSAL_ERR_SEM;
+
+    if (!sem_create_fails)
+    {
+        sem_created_at = sem;
+        sem_given      = false;
+        err            = OSAL_ERR_NONE;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Sleep until the semaphore is given, up to timeout_ms, while the DMA goes on.
+ */
+osal_err_t osal_sem_take(osal_sem_t *sem, uint32_t timeout_ms)
+{
+    osal_err_t err    = OSAL_ERR_NONE;
+    uint32_t   end_us = now_us + (timeout_ms * 1000U);
+
+#if (OSAL_RTOS == OSAL_RTOS_NONE)
+    chip_fault("waited for a semaphore with no RTOS");
+#endif
+
+    if ((sem == NULL) || (sem != sem_created_at))
+    {
+        chip_fault("waited for a semaphore never created");
+    }
+
+    if (!sem_given)
+    {
+        sleeps++;
+        last_sleep_ms = timeout_ms;
+
+#if USES_DMA
+        /* The HAL's callback, in the interrupt that ends the transfer. */
+        if (irq_wired && (sem == &ee.priv.moved) && chip.dma_running && !chip.dma_stall &&
+            (chip.dma_done_us <= end_us))
+        {
+            now_us = (chip.dma_done_us > now_us) ? chip.dma_done_us : now_us;
+            ee24_irq(&ee);
+        }
+#endif
+    }
+
+    if (!sem_given)
+    {
+        now_us = end_us;
+        err    = OSAL_ERR_TIMEOUT;
+    }
+
+    sem_given = false;
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Give a semaphore, which has to be one that was created.
+ */
+void osal_sem_give(osal_sem_t *sem)
+{
+    if (sem != sem_created_at)
+    {
+        chip_fault("gave a semaphore never created");
+    }
+
+    sem_given = true;
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Sleep, by moving the clock on.
  *
  * @param[in] ms  Milliseconds.
@@ -708,6 +792,10 @@ void setUp(void)
     mutex_create_fails = false;
     mutex_created_at   = NULL;
     mutex_creates      = 0;
+    sem_created_at     = NULL;
+    sem_create_fails   = false;
+    sem_given          = false;
+    irq_wired          = true;
 
     assert_expected = false;
     asserts         = 0;
@@ -1999,6 +2087,61 @@ void test_a_dma_error_is_reported(void)
 
 /*****************************************************************************************************/
 /**
+ * @brief With ee24_irq() a read ends with the DMA, and without it at the next tick.
+ */
+void test_the_interrupt_ends_a_dma_read(void)
+{
+#if (OSAL_RTOS == OSAL_RTOS_NONE)
+    TEST_IGNORE_MESSAGE("Without an RTOS nothing sleeps");
+#endif
+
+    uint32_t start;
+    uint32_t bus_us;
+
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
+
+    start = now_us;
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 16U));
+    bus_us = chip.dma_done_us - start;
+    TEST_ASSERT_TRUE_MESSAGE((bus_us > 0U) && (bus_us < 1000U), "choose a read shorter than a tick");
+    TEST_ASSERT_EQUAL_UINT32(bus_us, now_us - start);
+
+    irq_wired = false;
+    start     = now_us;
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 16U));
+    TEST_ASSERT_EQUAL_UINT32(1000U, now_us - start);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, chip.faults, chip.fault);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A wake left over from before, or from another device on the I2C, does not end a read.
+ */
+void test_a_wake_from_before_ends_no_read(void)
+{
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, init_chip(256U, false));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_write(&ee, 0U, pattern, 300U));
+
+    ee24_irq(&ee);
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_NONE, ee24_read(&ee, 0U, readback, 300U));
+    TEST_ASSERT_FALSE_MESSAGE(chip.dma_running, "returned while the DMA still wrote to the buffer");
+    TEST_ASSERT_EQUAL_MEMORY(pattern, readback, 300U);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A semaphore the RTOS cannot make leaves the handle refused by every call.
+ */
+void test_no_semaphore_is_reported(void)
+{
+    sem_create_fails = true;
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_MUTEX,
+                          ee24_init(&ee, &test_i2c, EE24_ADDRESS_DEFAULT, 256U, NULL, 0U));
+    TEST_ASSERT_EQUAL_INT(EE24_ERR_INVALID, ee24_read(&ee, 0U, readback, 1U));
+}
+
+/*****************************************************************************************************/
+/**
  * @brief With every time HAL_MAX_DELAY, nothing ever runs out, and the HAL is told so.
  *
  * Multiplied for a long read, HAL_MAX_DELAY would wrap round to a short time.
@@ -2118,6 +2261,9 @@ int main(void)
 #if USES_DMA
         RUN_TEST(test_a_stuck_dma_is_set_up_again);
         RUN_TEST(test_a_dma_error_is_reported);
+        RUN_TEST(test_the_interrupt_ends_a_dma_read);
+        RUN_TEST(test_a_wake_from_before_ends_no_read);
+        RUN_TEST(test_no_semaphore_is_reported);
 #else
         RUN_TEST(test_each_transfer_gets_time_for_its_size);
 #endif
